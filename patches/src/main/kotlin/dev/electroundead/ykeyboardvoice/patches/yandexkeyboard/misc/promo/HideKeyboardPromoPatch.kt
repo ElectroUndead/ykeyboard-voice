@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.promo
@@ -13,6 +13,8 @@ import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.Method
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.Constants.COMPATIBILITY_YANDEX_KEYBOARD
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.cutUrlsInCode
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.endpoints
@@ -21,16 +23,15 @@ import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardFl
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.methodReference
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.stringValue
-import com.android.tools.smali.dexlib2.iface.ClassDef
 import java.util.logging.Logger
 
 private val logger = Logger.getLogger("YandexKeyboardHidePromo")
 
-
+/** Suggest-bar promo presenter view and the rate-request view, by their stock types. */
 internal const val SUGGEST_PROMO_VIEW = "Lru/yandex/androidkeyboard/suggest/promo/SuggestBarPromoView;"
 internal const val RATE_VIEW = "Lru/yandex/androidkeyboard/rate/RateView;"
 
-/** Remote A/B flag values forced by name. A Boolean or an Int. */
+/** Experiment flags of the suggest-bar promo, forced off by name. */
 private val SUGGEST_PROMO_FLAGS = mapOf<String, Any>(
     "ai_assistant_fix_promo_on_input_changed" to false,
     "ai_assistant_fix_promo_by_schedule" to false,
@@ -41,12 +42,12 @@ private val SETTINGS_PROMO_FLAGS = mapOf<String, Any>(
     // Update banner and update dialog: they point to the stock app in the store.
     "s14r" to false,
     "s14g" to false,
-    // Stories at the top of the settings.
+    // Stories pinned at the top of the settings screen.
     "s15s" to false,
 )
 
-private val ALICE_FLAGS = mapOf<String, Any>(
-    // 0: disabled.
+private val ALICE_BUTTON_FLAGS = mapOf<String, Any>(
+    // 0 disables the Alice entry points in both panels.
     "alice_chat_in_suggest_panel" to 0,
     "alice_chat_in_ai_panel" to 0,
 )
@@ -90,24 +91,25 @@ val hideKeyboardPromoPatch = patch(
         val flags = buildMap {
             if (suggestPromo.value == true) putAll(SUGGEST_PROMO_FLAGS)
             if (settingsPromo.value == true) putAll(SETTINGS_PROMO_FLAGS)
-            if (aliceButtons.value == true) putAll(ALICE_FLAGS)
+            if (aliceButtons.value == true) putAll(ALICE_BUTTON_FLAGS)
         }
 
-        if (suggestPromo.value == true) hideSuggestBarPromo()
-        if (rateBar.value == true) hideRateBar()
-        // Divkit publications: server-driven promo cards and stories.
+        if (suggestPromo.value == true) silenceSuggestPromo()
+        if (rateBar.value == true) silenceRateBar()
+        // Divkit publications: server-driven promo cards and stories in the settings.
         if (settingsPromo.value == true) cutUrlsInCode(endpoints("api.divpro.yandex.ru"))
         forceKeyboardFlags(flags)
     }
 }
 
 /**
- * Every method of the presenter that shows the suggest bar promo returns at once. The presenter
- * decides whether a promo is showing by the view's visibility, so the strip stays as usual.
+ * Every void method of a suggest-promo presenter that drives the promo view through its
+ * `(int)…` setter returns immediately. The presenter decides promo visibility from the view
+ * state, so the strip keeps working as usual, just without the promo.
  */
-private fun hideSuggestBarPromo() {
-    var hooked = 0
-    presentersWithField(SUGGEST_PROMO_VIEW).forEach { presenter ->
+private fun silenceSuggestPromo() {
+    var silenced = 0
+    presentersHolding(SUGGEST_PROMO_VIEW).forEach { presenter ->
         val mutableClass = mutableClassDefBy(presenter.type)
         mutableClass.methods.filter { method ->
             method.returnType == "V" && method.implementation != null &&
@@ -119,28 +121,29 @@ private fun hideSuggestBarPromo() {
                 }
         }.forEach { method ->
             method.addInstructions(0, "return-void")
-            hooked++
+            silenced++
         }
     }
-    if (hooked == 0) throw PatchException("Suggest bar promo presenter was not found")
-    logger.info("Disabled $hooked suggest bar promo triggers")
+    if (silenced == 0) throw PatchException("Suggest bar promo presenter was not found")
+    logger.info("Disabled $silenced suggest bar promo triggers")
 }
 
-/** The method that shows the rate request logs `rate` / `show`; it returns at once. */
-private fun hideRateBar() {
-    fun isShow(method: com.android.tools.smali.dexlib2.iface.Method) =
+/** The rate-request show method (it logs `rate` / `show`) returns immediately. */
+private fun silenceRateBar() {
+    fun isShowMethod(method: Method): Boolean =
         method.returnType == "V" && method.parameterTypes.isEmpty() && method.instructionsList().let { list ->
             list.any { it.stringValue() == "rate" } && list.any { it.stringValue() == "show" }
         }
 
-    val presenter = presentersWithField(RATE_VIEW).singleOrNull { classDef -> classDef.methods.any(::isShow) }
+    val presenter = presentersHolding(RATE_VIEW).singleOrNull { classDef -> classDef.methods.any(::isShowMethod) }
         ?: throw PatchException("Rate bar presenter was not found")
-    val show = mutableClassDefBy(presenter.type).methods.singleOrNull(::isShow)
+    val show = mutableClassDefBy(presenter.type).methods.singleOrNull(::isShowMethod)
         ?: throw PatchException("Rate bar show method was not found")
     show.addInstructions(0, "return-void")
 }
 
-private fun presentersWithField(type: String): List<ClassDef> {
+/** All classes (other than [type] itself) holding an instance field of that type. */
+private fun presentersHolding(type: String): List<ClassDef> {
     val result = mutableListOf<ClassDef>()
     classDefForEach { classDef ->
         if (classDef.type != type && classDef.fields.any { it.type == type }) result += classDef

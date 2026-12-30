@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.account
@@ -17,23 +17,21 @@ import java.util.logging.Logger
 
 private val logger = Logger.getLogger("YandexKeyboardPassportAccount")
 
+/** The shared Yandex account type the stock keyboard uses. */
 private const val STOCK_ACCOUNT_TYPE = "com.yandex.passport"
 
-/**
- * Its own type, separate from the one the patched Yandex Music uses, so the two patched apps never
- * compete for one authenticator and uninstalling one does not remove the other's account.
- */
+/** Own account type for the patched keyboard, so it never competes with other Yandex apps. */
 private const val ISOLATED_ACCOUNT_TYPE = "com.yandex.passport.morphe.keyboard"
 
 private const val SHARED_PERMISSION_PREFIX = "com.yandex.permission."
 
 /**
- * Same problem and fix as in Yandex Music: once re-signed, the keyboard is outside the Yandex
- * signature group, so Android refuses accounts of the shared `com.yandex.passport` type and refuses
- * to install an app that redeclares another Yandex app's `com.yandex.permission.*` permission
- * (`INSTALL_FAILED_DUPLICATE_PERMISSION`). The account type is renamed in `passport_account_type`
- * (read by the authenticator XML) and in the exact string constants; the shared permission
- * declarations are removed, the `<uses-permission>` requests stay.
+ * A re-signed keyboard leaves the Yandex signature group, so Android refuses accounts of the
+ * shared `com.yandex.passport` type and refuses to install an app redeclaring another Yandex
+ * app's `com.yandex.permission.*` permission (INSTALL_FAILED_DUPLICATE_PERMISSION). Give the
+ * keyboard its own account type — in the `passport_account_type` string resource the
+ * authenticator XML reads, and in every exact string constant — and drop the shared
+ * permission *declarations* from the manifest (the `<uses-permission>` requests stay).
  */
 val isolateKeyboardPassportAccountPatch = patch(
     name = "Отдельный аккаунт Passport",

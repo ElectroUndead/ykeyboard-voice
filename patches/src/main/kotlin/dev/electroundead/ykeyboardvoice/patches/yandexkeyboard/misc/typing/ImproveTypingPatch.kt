@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.typing
@@ -14,14 +14,16 @@ import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.forceKeybo
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardFlagsPatch
 
 /**
- * Typing settings Yandex normally switches on through its experiments server. With the experiments
- * cut they stay at their built-in defaults, so they are set here, locally.
+ * Typing features Yandex normally enables from its experiments server. Once the experiments
+ * calls are cut, those flags stay at their built-in defaults, so the wanted values are pinned
+ * locally instead:
  *
- * - `c11n` picks the profile inside the bundled dictionary. `main_ru` has `Default` and
- *   `Exp/KEYBOARD-15463-muon-e72` (newer neural language model, swipe model and rankers, tap-model
- *   ranker and classifier, autocorrect model). Dictionaries without that profile use `Default`.
- * - `t22e` = 3: the tap model covers the space bar too (the default 0 ignores it), so a space hit
- *   next to a letter, or a letter next to the space bar, is resolved by the model.
+ * - `c11n` selects the profile inside the bundled dictionary. `main_ru` ships `Default` and
+ *   `Exp/KEYBOARD-15463-muon-e72` (newer neural language model, swipe model and rankers,
+ *   tap-model ranker and classifier, autocorrect model). Dictionaries without that profile
+ *   fall back to `Default`.
+ * - `t22e` = 3: the tap model also covers the space bar (the default 0 ignores it), so a tap
+ *   next to the space bar is resolved by the model instead of always inserting a space/letter.
  */
 val improveKeyboardTypingPatch = patch(
     name = "Улучшенный набор",

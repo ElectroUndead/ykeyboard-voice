@@ -1,57 +1,56 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.features
 
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.NetworkCut
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardOfflineGuardPatch
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.markNetworkCut
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.classDefForEach
-import app.morphe.patcher.resource.ResourceType
-import app.morphe.patcher.resource.resourceId
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceXml
+import app.morphe.patcher.resource.ResourceType
+import app.morphe.patcher.resource.resourceId
+import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.Constants.COMPATIBILITY_YANDEX_KEYBOARD
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.Endpoint
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.MenuItem
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.NetworkCut
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.StripItem
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.cutAllUrlsInClasses
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.cutUrlsInCode
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.hasString
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.cutUrlsInFiles
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.disableSettings
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.endpoints
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.forceKeyboardFlags
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.MenuItem
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.StripItem
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.hasString
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.hideKeyboardUi
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardFlagsPatch
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.disableSettings
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardOfflineGuardPatch
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardSettingsPatch
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.keyboardUiPatch
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.markNetworkCut
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.replaceExactStringConstants
 import java.util.logging.Logger
 
-/*
- * Each patch switches off one feature that talks to a server: it cuts the feature's servers (their
- * URLs point at a dead local port, so nothing leaves the device even if the feature is reached some
- * other way) and, where the app has flags for it, hides the feature. Each is optional.
- */
-
-private val logger = Logger.getLogger("YandexKeyboardFeatures")
+// Nine optional patches, one per server-backed feature. Each points the feature's hosts at a
+// dead local port (so nothing leaves the device even if the feature is reached some other
+// way), hides the feature where the app has flags for it, and reports its cut to the offline
+// guard, which removes INTERNET once every cut has been applied.
+private val log = Logger.getLogger("YandexKeyboardFeatures")
 
 internal const val FEATURES_CATEGORY = "Онлайн функции"
 
-/** Text files that can hold URLs: configs and theme/sticker lists in assets, raw and XML resources. */
+// Text carriers that may embed server URLs: asset configs, raw resources and XML.
 private val TEXT_FILES = arrayOf("assets/**", "res/raw/**", "res/xml/**")
 
 internal const val SPEECHKIT_DNS_CACHE = "Lru/yandex/speechkit/internal/DnsCache;"
@@ -117,14 +116,14 @@ internal val DOWNLOAD_ENDPOINTS = endpoints(
     "img-fotki.yandex.ru",
 )
 
-private fun cut(feature: String, endpoints: List<Endpoint>, files: Boolean = true) {
-    val code = cutUrlsInCode(endpoints)
-    val fileCount = if (files) cutUrlsInFiles(endpoints, *TEXT_FILES) else 0
-    if (code + fileCount == 0) throw PatchException("$feature: no server address was found")
-    logger.info("$feature: cut $code strings and $fileCount files")
+private fun cutFeatureServers(feature: String, servers: List<Endpoint>, inFiles: Boolean = true) {
+    val inCode = cutUrlsInCode(servers)
+    val inFilesCount = if (inFiles) cutUrlsInFiles(servers, *TEXT_FILES) else 0
+    if (inCode + inFilesCount == 0) throw PatchException("$feature: no server address was found")
+    log.info("$feature: cut $inCode strings and $inFilesCount files")
 }
 
-private fun removePermissions(vararg names: String) {
+private fun removeManifestPermissions(vararg names: String) {
     resourceXml("AndroidManifest.xml").use { manifest ->
         manifest.root.children("uses-permission")
             .filter { it.attribute("android:name") in names }
@@ -145,13 +144,13 @@ val disableVoiceInputPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.VOICE)
-        cut("Voice input", VOICE_ENDPOINTS)
+        cutFeatureServers("Voice input", VOICE_ENDPOINTS)
         // SpeechKit keeps more hosts, some with hard-coded IP addresses (DnsCache), and the speech
         // feedback survey is built from a bare host.
         val scoped = cutAllUrlsInClasses { classDef ->
             classDef.type.startsWith("Lru/yandex/speechkit/") || classDef.hasString("surveys/4005/")
         }
-        logger.info("Voice input: cut $scoped strings in SpeechKit")
+        log.info("Voice input: cut $scoped strings in SpeechKit")
         // Hard-coded IP addresses of the speech servers, used instead of DNS.
         mutableClassDefBy(SPEECHKIT_DNS_CACHE).methods.singleOrNull { it.name == "initHardcodedIps" }
             ?.addInstructions(0, "return-void")
@@ -174,7 +173,7 @@ val disableVoiceInputPatch = patch(
                 "service_degradation_protection_native_asr_default" to false,
             ),
         )
-        removePermissions("android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS")
+        removeManifestPermissions("android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS")
     }
 }
 
@@ -190,7 +189,7 @@ val disableAlicePatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.ALICE)
-        cut("Alice", ALICE_ENDPOINTS)
+        cutFeatureServers("Alice", ALICE_ENDPOINTS)
         // The chat API and the search suggest SDK assemble their URLs at run time
         // (`"https://keyboard.yandex.net/" + "alice" + "/chat?srv=android"`, a bare "yandex.ru" host).
         val scoped = cutAllUrlsInClasses { classDef ->
@@ -199,7 +198,7 @@ val disableAlicePatch = patch(
                 classDef.hasString("/chat?srv=android") ||
                 classDef.hasString("keyboard_suggest_alice")
         }
-        logger.info("Alice: cut $scoped strings in the chat and search code")
+        log.info("Alice: cut $scoped strings in the chat and search code")
         hideKeyboardUi(strip = setOf(StripItem.ALICE, StripItem.SEARCH), menu = setOf(MenuItem.ALICE))
         forceKeyboardFlags(
             mapOf(
@@ -225,7 +224,7 @@ val disableAiFeaturesPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.AI)
-        cut("AI", AI_ENDPOINTS)
+        cutFeatureServers("AI", AI_ENDPOINTS)
         forceKeyboardFlags(
             mapOf(
                 // 0: no request.
@@ -248,7 +247,7 @@ val disableAiFeaturesPatch = patch(
             ),
         )
         hideKeyboardUi(strip = setOf(StripItem.AI), menu = setOf(MenuItem.AI_ASSISTANT))
-        hideAiBackgroundBanner()
+        hideThemeAiBanner()
         disableSettings(
             // Online neurocorrector; the local one keeps working.
             titles = setOf("kb_preference_neurocorrect_online_short"),
@@ -286,7 +285,7 @@ val disableTranslationPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.TRANSLATION)
-        cut("Translation", TRANSLATION_ENDPOINTS)
+        cutFeatureServers("Translation", TRANSLATION_ENDPOINTS)
         hideKeyboardUi(strip = setOf(StripItem.TRANSLATOR), menu = setOf(MenuItem.TRANSLATOR))
     }
 }
@@ -303,11 +302,13 @@ val disableMediaSearchPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.MEDIA_SEARCH)
-        cut("Media search", MEDIA_SEARCH_ENDPOINTS)
+        cutFeatureServers("Media search", MEDIA_SEARCH_ENDPOINTS)
         forceKeyboardFlags(mapOf("gif_in_emoji_disabled" to true))
     }
 }
 
+// Sign-in actions handed to Google Play services (Google account, saved credentials,
+// passkeys, SMS code retriever), which would contact Google's servers.
 private val ACCOUNT_GMS_STRINGS = listOf(
     "com.google.android.gms.auth.api.signin.service.START",
     "com.google.android.gms.auth.api.identity.service.signin.START",
@@ -335,10 +336,10 @@ val disableAccountPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.ACCOUNT)
-        cut("Account", ACCOUNT_ENDPOINTS)
+        cutFeatureServers("Account", ACCOUNT_ENDPOINTS)
         // Passport assembles many URLs from parts (`"https://yx" + id + ".oauth.yandex.ru"`, bare hosts).
         val scoped = cutAllUrlsInClasses { it.type.startsWith("Lcom/yandex/passport/") }
-        logger.info("Account: cut $scoped strings in Passport")
+        log.info("Account: cut $scoped strings in Passport")
         disableSettings(
             titles = setOf(
                 "kb_preference_account_title",
@@ -349,10 +350,8 @@ val disableAccountPatch = patch(
             routes = setOf("account"),
         )
 
-        // Sign-in requests handed to Google Play services (Google account, saved credentials,
-        // passkeys, SMS code retriever), which would contact Google's servers.
         val gms = ACCOUNT_GMS_STRINGS.sumOf { replaceExactStringConstants(it, "dev.electroundead.ykeyboardvoice.yandexkeyboard.ACCOUNT_DISABLED") }
-        logger.info("Account: cut $gms Google Play services sign-in requests")
+        log.info("Account: cut $gms Google Play services sign-in requests")
 
         resourceXml("AndroidManifest.xml").use { manifest ->
             val application = manifest.elements("application").first()
@@ -388,7 +387,7 @@ val disablePushPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.PUSH)
-        cut("Push", PUSH_ENDPOINTS, files = false)
+        cutFeatureServers("Push", PUSH_ENDPOINTS, inFiles = false)
         var ipc = 0
         PUSH_IPC_STRINGS.forEach { ipc += replaceExactStringConstants(it, "dev.electroundead.ykeyboardvoice.yandexkeyboard.PUSH_DISABLED") }
         if (ipc == 0) throw PatchException("No push registration request was found")
@@ -422,7 +421,7 @@ val disableDownloadsPatch = patch(
 
     execute {
         markNetworkCut(NetworkCut.DOWNLOADS)
-        cut("Downloads", DOWNLOAD_ENDPOINTS)
+        cutFeatureServers("Downloads", DOWNLOAD_ENDPOINTS)
         // Update banner and dialog: there is nothing to download.
         forceKeyboardFlags(mapOf("s14r" to false, "s14g" to false))
 
@@ -448,18 +447,20 @@ val disableDownloadsPatch = patch(
  * The height becomes 0: the clip hides its content and an empty box cannot be tapped. Skipping its code
  * instead would unbalance the Compose groups.
  */
-private fun hideAiBackgroundBanner() {
+private fun hideThemeAiBanner() {
     val photoButtonTitle = resourceId(ResourceType.STRING, "kb_theme_editor_image_background_button_text").toInt()
-    var row: com.android.tools.smali.dexlib2.iface.Method? = null
+    var rowBuilder: Method? = null
     classDefForEach { classDef ->
-        classDef.methods.firstOrNull { m ->
-            m.parameterTypes.size == 5 && m.returnType == "V" &&
-                m.parameterTypes[0] == m.parameterTypes[1] && m.parameterTypes[1] == m.parameterTypes[2] &&
-                m.instructionsList().any { (it as? NarrowLiteralInstruction)?.narrowLiteral == photoButtonTitle }
-        }?.let { row = it }
+        classDef.methods.firstOrNull { method ->
+            method.parameterTypes.size == 5 && method.returnType == "V" &&
+                method.parameterTypes[0] == method.parameterTypes[1] &&
+                method.parameterTypes[1] == method.parameterTypes[2] &&
+                method.instructionsList().any { (it as? NarrowLiteralInstruction)?.narrowLiteral == photoButtonTitle }
+        }?.let { rowBuilder = it }
     }
-    val method = row ?: throw PatchException("Theme buttons row was not found")
-    val mutable = mutableClassDefBy(method.definingClass).methods.single { it.name == method.name && it.parameterTypes == method.parameterTypes }
+    val builder = rowBuilder ?: throw PatchException("Theme buttons row was not found")
+    val mutable = mutableClassDefBy(builder.definingClass)
+        .methods.single { it.name == builder.name && it.parameterTypes == builder.parameterTypes }
     val instructions = mutable.instructionsList()
     // 112.0f, the only such literal in the method.
     val heights = instructions.withIndex().filter { (_, insn) ->

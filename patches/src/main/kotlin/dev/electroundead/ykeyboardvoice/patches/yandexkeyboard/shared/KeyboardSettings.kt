@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared
@@ -13,42 +13,49 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
+import com.android.tools.smali.dexlib2.AccessFlags
+import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
+import com.android.tools.smali.dexlib2.iface.ClassDef
+import com.android.tools.smali.dexlib2.iface.Method
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.methodReference
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.parameterRegisterCount
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.stringValue
-import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.iface.ClassDef
-import com.android.tools.smali.dexlib2.iface.Method
-import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import java.util.logging.Logger
 
 private val logger = Logger.getLogger("YandexKeyboardSettings")
 
-private const val DISABLED_SETTINGS = "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings;"
-private const val CALLBACK = "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings\$Callback;"
-private const val FADE_METHOD = "ykeyboardFadeIfDisabled"
+private const val DISABLED_SETTINGS =
+    "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings;"
+private const val DISABLED_CALLBACK =
+    "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings\$Callback;"
+private const val FADE_HELPER = "ykeyboardFadeIfDisabled"
 
-/** Alpha of disabled rows, as the keyboard's own disabled search results (0.48). */
-private const val DISABLED_ALPHA_BITS = "0x3ef5c28f"
+/** Alpha bits of the keyboard's own faded rows (0.48f), reused for disabled settings rows. */
+private const val FADED_ALPHA_BITS = "0x3ef5c28f"
 
-private val disabledTitles = linkedSetOf<String>()
+private val fadedTitles = linkedSetOf<String>()
 private val blockedRoutes = linkedSetOf<String>()
 
 /**
- * Settings of a feature a patch switched off: rows whose title is one of [titles] (string resource
- * names) are drawn faded without their description and only show a toast when tapped; the screens
- * of [routes] do not open. Call from the `execute` of a patch that `dependsOn(keyboardSettingsPatch)`.
+ * Mark settings entries of a feature that another patch turned off.
+ *
+ * Rows whose title resource name is in [titles] are drawn faded, lose their summary and only
+ * show a toast when tapped; screens for [routes] refuse to open. Call from the `execute`
+ * block of a patch that `dependsOn(keyboardSettingsPatch)`; the hooks are installed once,
+ * in the finalize phase, after every patch has registered its entries.
  */
 internal fun disableSettings(titles: Set<String> = emptySet(), routes: Set<String> = emptySet()) {
-    disabledTitles += titles
+    fadedTitles += titles
     blockedRoutes += routes
 }
 
@@ -56,44 +63,42 @@ internal val keyboardSettingsPatch = patch {
     extendWith("extensions/keyboard-settings.mpe")
 
     execute {
-        disabledTitles.clear()
+        fadedTitles.clear()
         blockedRoutes.clear()
     }
 
     finalize {
-        if (disabledTitles.isEmpty() && blockedRoutes.isEmpty()) return@finalize
+        if (fadedTitles.isEmpty() && blockedRoutes.isEmpty()) return@finalize
 
-        fillNames("titleNames", disabledTitles)
-        fillNames("routeNames", blockedRoutes)
+        writeNameTable("titleNames", fadedTitles)
+        writeNameTable("routeNames", blockedRoutes)
 
-        val switchRow = findSwitchRow()
-        val navigationRow = findNavigationRow()
-        val alpha = findAlphaModifier()
+        val switchRow = locateSwitchRow()
+        val linkRow = locateLinkRow()
+        val alphaHelper = locateAlphaHelper()
 
-        // The toast callback serves as the switch callback (`invoke(Object)`) and the click callback (`invoke()`).
-        val switchCallback = switchRow.parameterTypes[3].toString()
-        val clickCallback = navigationRow.parameterTypes[4].toString()
-        mutableClassDefBy(CALLBACK).interfaces.apply {
-            if (switchCallback !in this) add(switchCallback)
-            if (clickCallback !in this) add(clickCallback)
-            val listCallback = findListRow().parameterTypes[3].toString()
-            if (listCallback !in this) add(listCallback)
+        // The extension's toast callback implements both the switch-change and the click
+        // callback shapes, so register it under whichever interfaces the rows use.
+        val switchCallbackType = switchRow.parameterTypes[3].toString()
+        val clickCallbackType = linkRow.parameterTypes[4].toString()
+        val listCallbackType = locateListRow().parameterTypes[3].toString()
+        mutableClassDefBy(DISABLED_CALLBACK).interfaces.apply {
+            for (callbackType in listOf(switchCallbackType, clickCallbackType, listCallbackType)) {
+                if (callbackType !in this) add(callbackType)
+            }
         }
 
-        // Switch row (title, summary, checked, onChange, modifier, composer, changed, default).
-        hookRow(switchRow, title = 0, summary = 1, callback = 3, callbackType = switchCallback, modifier = 4, alpha = alpha)
-        // Navigation / action row (icon, color, color, title, onClick, modifier, summary, ...): wide colors
-        // take two registers each.
-        hookRow(navigationRow, title = 5, summary = 8, callback = 6, callbackType = clickCallback, modifier = 7, alpha = alpha)
+        fadeRow(switchRow, title = 0, summary = 1, callback = 3, callbackType = switchCallbackType, alpha = alphaHelper)
+        fadeRow(linkRow, title = 5, summary = 8, callback = 6, callbackType = clickCallbackType, alpha = alphaHelper)
+        fadeListRow(locateListRow(), alphaHelper)
+        if (blockedRoutes.isNotEmpty()) guardNavigation()
 
-        hookListRow(findListRow(), alpha)
-        if (blockedRoutes.isNotEmpty()) hookNavigation()
-
-        logger.info("Disabled settings: titles $disabledTitles, routes $blockedRoutes")
+        logger.info("Disabled settings: titles $fadedTitles, routes $blockedRoutes")
     }
 }
 
-private fun fillNames(methodName: String, names: Set<String>) {
+/** Fill a comma-separated name table in the extension by replacing its empty-string placeholder. */
+private fun writeNameTable(methodName: String, names: Set<String>) {
     val method = mutableClassDefBy(DISABLED_SETTINGS).methods.single { it.name == methodName }
     val index = method.instructionsList().indexOfFirst { it.stringValue() == "" }
     if (index < 0) throw PatchException("DisabledSettings.$methodName has no placeholder")
@@ -102,46 +107,43 @@ private fun fillNames(methodName: String, names: Set<String>) {
 }
 
 /**
- * At the entry of a row composable: when the title belongs to a disabled feature, drop the summary,
- * replace the callback with the toast callback and fade the modifier. The parameters are addressed
- * as `pN` (register slots), the locals v0 and v1 are free at the entry.
+ * Hook a two-callback settings row composable at its entry: remember whether the row belongs
+ * to a disabled feature, and if so drop the summary and swap the callback for the toast one.
+ * The row's root modifier is faded separately, right after the row builds it — that is the
+ * first static call returning the modifier type, immediately consumed by a move-result.
+ * Parameters are addressed by register slot (`pN`); v0/v1 are free at the entry point.
  */
-private fun hookRow(
+private fun fadeRow(
     method: Method,
     title: Int,
     summary: Int,
     callback: Int,
     callbackType: String,
-    modifier: Int,
     alpha: Method,
 ) {
     val owner = mutableClassDefBy(method.definingClass)
     val mutable = owner.methods.single { it.name == method.name && it.parameterTypes == method.parameterTypes }
-    requireLocals(mutable, 2)
-    // The modifier is the first parameter after the callback (register slots differ from indices: longs take two).
-    val modifierType = method.parameterTypes[method.parameterTypes.indexOfFirst { it.toString() == callbackType } + 1].toString()
+    requireScratchRegisters(mutable, 2)
 
-    ensureFade(owner, modifierType, alpha)
+    val typeAfterCallback = method.parameterTypes[method.parameterTypes.indexOfFirst { it.toString() == callbackType } + 1].toString()
+    ensureFadeHelper(owner, typeAfterCallback, alpha)
 
-    // The rows build their own root modifier (`fillMaxWidth(...)` of the parameter or of the empty
-    // modifier) first; it is faded right there. No labels: inserted before the entry block below.
     val instructions = mutable.instructionsList()
     val rootIndex = instructions.indexOfFirst { insn ->
         insn.opcode == Opcode.INVOKE_STATIC && insn.methodReference()?.let {
-            it.returnType == modifierType && it.parameterTypes.map(Any::toString) == listOf(modifierType)
+            it.returnType == typeAfterCallback && it.parameterTypes.map(Any::toString) == listOf(typeAfterCallback)
         } == true && instructions.getOrNull(instructions.indexOf(insn) + 1)?.opcode == Opcode.MOVE_RESULT_OBJECT
     }
     if (rootIndex < 0) throw PatchException("Root modifier of ${method.definingClass}->${method.name} was not found")
-    val result = (instructions[rootIndex + 1] as OneRegisterInstruction).registerA
+    val resultRegister = (instructions[rootIndex + 1] as OneRegisterInstruction).registerA
     mutable.addInstructions(
         rootIndex + 2,
         """
-            invoke-static/range {v$result .. v$result}, ${owner.type}->$FADE_METHOD($modifierType)$modifierType
-            move-result-object v$result
+            invoke-static/range {v$resultRegister .. v$resultRegister}, ${owner.type}->$FADE_HELPER($typeAfterCallback)$typeAfterCallback
+            move-result-object v$resultRegister
         """,
     )
 
-    // Entry: remember whether the row is disabled; if so drop the summary and swap the callback.
     mutable.addInstructions(
         0,
         """
@@ -162,12 +164,12 @@ private fun hookRow(
     )
 }
 
-/** A static helper on [owner]: fades the modifier when the row being composed is disabled. */
-private fun ensureFade(owner: app.morphe.patcher.util.proxy.mutableTypes.MutableClass, modifierType: String, alpha: Method) {
-    if (owner.methods.any { it.name == FADE_METHOD }) return
+/** Add the static fade helper to a row owner class once: apply the alpha when the current row is disabled. */
+private fun ensureFadeHelper(owner: MutableClass, modifierType: String, alpha: Method) {
+    if (owner.methods.any { it.name == FADE_HELPER }) return
     val fade = ImmutableMethod(
         owner.type,
-        FADE_METHOD,
+        FADE_HELPER,
         listOf(ImmutableMethodParameter(modifierType, null, null)),
         modifierType,
         AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
@@ -175,13 +177,13 @@ private fun ensureFade(owner: app.morphe.patcher.util.proxy.mutableTypes.Mutable
         null,
         MutableMethodImplementation(2),
     ).toMutable()
-    // p0 is v1.
+    // p0 is register v1 in a two-register implementation.
     fade.addInstructions(
         0,
         """
             sget-boolean v0, $DISABLED_SETTINGS->lastDisabled:Z
             if-eqz v0, :plain
-            const v0, $DISABLED_ALPHA_BITS
+            const v0, $FADED_ALPHA_BITS
             invoke-static {p0, v0}, ${alpha.definingClass}->${alpha.name}(${alpha.parameterTypes[0]}F)${alpha.returnType}
             move-result-object p0
             :plain
@@ -192,19 +194,18 @@ private fun ensureFade(owner: app.morphe.patcher.util.proxy.mutableTypes.Mutable
 }
 
 /**
- * List row with a choice dialog: `(title, options, selected, onSelect, modifier, showValue, summary,
- * composer, changed, default)`. Disabled: the selected value is hidden, choosing an option only shows
- * the toast, and the modifier it passes on to the inner row is faded.
+ * List row with a choice dialog: (title, options, selected, onSelect, modifier, showValue,
+ * summary, composer, changed, default). Disabled rows hide the selected value, only toast on
+ * selection, and fade the modifier forwarded to the inner row call.
  */
-private fun hookListRow(method: Method, alpha: Method) {
+private fun fadeListRow(method: Method, alpha: Method) {
     val owner = mutableClassDefBy(method.definingClass)
     val mutable = owner.methods.single { it.name == method.name && it.parameterTypes == method.parameterTypes }
-    requireLocals(mutable, 2)
+    requireScratchRegisters(mutable, 2)
     val callbackType = method.parameterTypes[3].toString()
     val modifierType = method.parameterTypes[4].toString()
-    ensureFade(owner, modifierType, alpha)
+    ensureFadeHelper(owner, modifierType, alpha)
 
-    // The inner row call: `h(title, options, selected, onSelect, modifier, ...)`, a range invoke.
     val instructions = mutable.instructionsList()
     val innerIndex = instructions.indexOfFirst { insn ->
         insn.opcode == Opcode.INVOKE_STATIC_RANGE && insn.methodReference()?.let {
@@ -213,12 +214,11 @@ private fun hookListRow(method: Method, alpha: Method) {
         } == true
     }
     if (innerIndex < 0) throw PatchException("Inner list row call was not found")
-    val range = instructions[innerIndex] as com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
-    val modifierRegister = range.startRegister + 4
+    val modifierRegister = (instructions[innerIndex] as RegisterRangeInstruction).startRegister + 4
     mutable.addInstructions(
         innerIndex,
         """
-            invoke-static/range {v$modifierRegister .. v$modifierRegister}, ${owner.type}->$FADE_METHOD($modifierType)$modifierType
+            invoke-static/range {v$modifierRegister .. v$modifierRegister}, ${owner.type}->$FADE_HELPER($modifierType)$modifierType
             move-result-object v$modifierRegister
         """,
     )
@@ -246,15 +246,52 @@ private fun hookListRow(method: Method, alpha: Method) {
     )
 }
 
-private fun findListRow(): Method = uniqueStatic("list row") { m ->
+/** List row signature: (String, List, int, callback, modifier, boolean, String, composer, int, int), static. */
+private fun locateListRow(): Method = uniqueStatic("list row") { m ->
     m.parameterTypes.map(Any::toString).let {
         it.size == 10 && it[0] == STRING && it[1] == "Ljava/util/List;" && it[2] == "I" && it[5] == "Z" &&
             it[6] == STRING && it[8] == "I" && it[9] == "I"
     }
 }
 
-/** `y99.i(controller, route, options, flags)`: the navigation helper; blocked routes only toast. */
-private fun hookNavigation() {
+/** Switch row signature: (String, String, boolean, callback, modifier, composer, int, int), static. */
+private fun locateSwitchRow(): Method = uniqueStatic("switch row") { m ->
+    m.parameterTypes.map(Any::toString).let {
+        it.size == 8 && it[0] == STRING && it[1] == STRING && it[2] == "Z" && it[6] == "I" && it[7] == "I" &&
+            it[3].startsWith("L") && it[4].startsWith("L") && it[5].startsWith("L") && !it[3].startsWith("Ljava")
+    }
+}
+
+/** Link/action row signature: (icon, long, long, String, callback, modifier, String, Float, callback, composer, int, int). */
+private fun locateLinkRow(): Method = uniqueStatic("navigation row") { m ->
+    m.parameterTypes.map(Any::toString).let {
+        it.size == 12 && it[1] == "J" && it[2] == "J" && it[3] == STRING && it[6] == STRING &&
+            it[7] == "Ljava/lang/Float;" && it[10] == "I" && it[11] == "I"
+    }
+}
+
+/**
+ * The modifier-alpha helper: (modifier, float) returning the same type. Identified by its body —
+ * it returns the modifier unchanged for alpha 1.0 and otherwise builds a graphics layer through
+ * an eight-argument static call ending in an int.
+ */
+private fun locateAlphaHelper(): Method = uniqueStatic("alpha modifier") { m ->
+    val types = m.parameterTypes.map(Any::toString)
+    types.size == 2 && types[1] == "F" && types[0] == m.returnType && !m.returnType.startsWith("Ljava") &&
+        m.instructionsList().let { list ->
+            list.firstOrNull()?.let { it.opcode == Opcode.CONST_HIGH16 && (it as? NarrowLiteralInstruction)?.narrowLiteral == 0x3f800000 } == true &&
+                list.any { insn ->
+                    insn.opcode == Opcode.INVOKE_STATIC_RANGE && insn.methodReference()?.parameterTypes?.map(Any::toString) ==
+                        listOf(types[0], "F", "F", "F", "F", "F", insn.methodReference()!!.parameterTypes[6].toString(), "I")
+                }
+        }
+}
+
+/**
+ * The navigation helper that opens settings screens: a static (controller, route, options, flags)
+ * method in a class that builds the deep-link URI prefix. Blocked routes only show the toast.
+ */
+private fun guardNavigation() {
     var navigation: Method? = null
     classDefForEach { classDef ->
         if (classDef.methods.none { m -> m.instructionsList().any { it.stringValue() == "android-app://androidx.navigation/" } }) {
@@ -269,7 +306,7 @@ private fun hookNavigation() {
     }
     val method = navigation ?: throw PatchException("Navigation helper was not found")
     val mutable = mutableClassDefBy(method.definingClass).methods.single { it.name == method.name && it.parameterTypes == method.parameterTypes }
-    requireLocals(mutable, 1)
+    requireScratchRegisters(mutable, 1)
     mutable.addInstructions(
         0,
         """
@@ -285,46 +322,19 @@ private fun hookNavigation() {
     )
 }
 
-private fun requireLocals(method: MutableMethod, count: Int) {
+private fun requireScratchRegisters(method: MutableMethod, count: Int) {
     val implementation = method.implementation ?: throw PatchException("${method.name} has no code")
     if (implementation.registerCount - method.parameterRegisterCount() < count) {
         throw PatchException("${method.definingClass}->${method.name} has too few registers")
     }
 }
 
-/** `(String title, String summary, boolean checked, onChange, modifier, composer, int, int)V`, static. */
-private fun findSwitchRow(): Method = uniqueStatic("switch row") { m ->
-    m.parameterTypes.map(Any::toString).let {
-        it.size == 8 && it[0] == STRING && it[1] == STRING && it[2] == "Z" && it[6] == "I" && it[7] == "I" &&
-            it[3].startsWith("L") && it[4].startsWith("L") && it[5].startsWith("L") && !it[3].startsWith("Ljava")
-    }
-}
-
-/** `(icon, long, long, String title, onClick, modifier, String summary, Float, onLongClick, composer, int, int)V`. */
-private fun findNavigationRow(): Method = uniqueStatic("navigation row") { m ->
-    m.parameterTypes.map(Any::toString).let {
-        it.size == 12 && it[1] == "J" && it[2] == "J" && it[3] == STRING && it[6] == STRING &&
-            it[7] == "Ljava/lang/Float;" && it[10] == "I" && it[11] == "I"
-    }
-}
-
-/** `(modifier, float)modifier`: returns the modifier itself for 1.0, else a graphics layer with that alpha. */
-private fun findAlphaModifier(): Method = uniqueStatic("alpha modifier") { m ->
-    val types = m.parameterTypes.map(Any::toString)
-    types.size == 2 && types[1] == "F" && types[0] == m.returnType && !m.returnType.startsWith("Ljava") &&
-        m.instructionsList().let { list ->
-            list.firstOrNull()?.let { it.opcode == Opcode.CONST_HIGH16 && (it as? NarrowLiteralInstruction)?.narrowLiteral == 0x3f800000 } == true &&
-                list.any { insn ->
-                    insn.opcode == Opcode.INVOKE_STATIC_RANGE && insn.methodReference()?.parameterTypes?.map(Any::toString) ==
-                        listOf(types[0], "F", "F", "F", "F", "F", insn.methodReference()!!.parameterTypes[6].toString(), "I")
-                }
-        }
-}
-
 private fun uniqueStatic(what: String, predicate: (Method) -> Boolean): Method {
     val found = mutableListOf<Method>()
     classDefForEach { classDef: ClassDef ->
-        classDef.methods.filterTo(found) { AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType.let { r -> r == "V" || r.startsWith("L") } && predicate(it) }
+        classDef.methods.filterTo(found) {
+            AccessFlags.STATIC.isSet(it.accessFlags) && (it.returnType == "V" || it.returnType.startsWith("L")) && predicate(it)
+        }
     }
     return found.singleOrNull() ?: throw PatchException("Expected one $what, found ${found.size}")
 }

@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Yandex Keyboard patches for Morphe Patcher.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared
@@ -19,21 +19,23 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue
 
 /**
- * Where cut URLs point: the loopback discard port. Nothing listens there, so connections are refused
- * at once and nothing reaches the network. A plain `127.0.0.1` (port 443/80) is avoided because a
- * local VPN or proxy app may listen there and forward the request.
+ * Sink for cut-off URLs: loopback discard port. Nothing listens on port 9, so connects
+ * fail immediately instead of hanging, and nothing leaves the device. Plain 127.0.0.1
+ * on 80/443 is deliberately avoided - a local VPN or proxy app could own those ports
+ * and happily forward the traffic onwards.
  */
 internal const val DEAD_HOST = "127.0.0.1:9"
 
 /**
- * One server to cut: a host (subdomains included) and an optional path prefix, so a shared host
- * such as `keyboard.yandex.net` can be split between features. A host ending with a dot matches any
- * top-level domain.
+ * A server to cut: host (any subdomain counts) plus an optional path prefix, so one
+ * shared host can be cut feature by feature. A trailing dot in the host means "any
+ * top-level domain follows" (`passport.yandex.` cuts every TLD variant).
  */
 internal data class Endpoint(val host: String, val path: String = "") {
     override fun toString() = host + path
 }
 
+/** Parse `host/path` literals into [Endpoint]s; a bare `host` gets an empty path. */
 internal fun endpoints(vararg values: String) = values.map { value ->
     val slash = value.indexOf('/')
     if (slash < 0) Endpoint(value) else Endpoint(value.substring(0, slash), value.substring(slash))
@@ -41,60 +43,69 @@ internal fun endpoints(vararg values: String) = values.map { value ->
 
 private const val HOST_CHARS = """[^/?#\s"'\\<>]"""
 
-/** `scheme://[sub.]host[:port]` followed by the path prefix; group 1 is the scheme. */
-private fun Endpoint.urlRegex(): Regex {
-    val lookahead = if (path.isEmpty()) """(?=[/?#\s"'\\<>]|$)""" else "(?=${Regex.escape(path)})"
-    // A host ending with a dot stands for any top-level domain, e.g. `passport.yandex.%s`.
-    val anyTld = if (host.endsWith(".")) "$HOST_CHARS*" else ""
+/** Matches `scheme://[sub.]host[:port]` plus the path prefix; capture group 1 is the scheme. */
+private fun Endpoint.urlPattern(): Regex {
+    val boundary = if (path.isEmpty()) """(?=[/?#\s"'\\<>]|$)""" else "(?=${Regex.escape(path)})"
+    val tldTail = if (host.endsWith(".")) "$HOST_CHARS*" else ""
     return Regex(
-        """((?:https?|wss?)://)(?:$HOST_CHARS*\.)?${Regex.escape(host)}$anyTld(?::\d+)?$lookahead""",
+        """((?:https?|wss?)://)(?:$HOST_CHARS*\.)?${Regex.escape(host)}$tldTail(?::\d+)?$boundary""",
         RegexOption.IGNORE_CASE,
     )
 }
 
-/** Rewrite the host of every URL of [cut] in [text]. A string that is only the host is replaced too. */
+/** Point every URL belonging to [cut] inside [text] at [DEAD_HOST]. */
 internal fun cutUrlsIn(text: String, cut: List<Endpoint>): String {
     var result = text
-    cut.forEach { endpoint ->
-        result = endpoint.urlRegex().replace(result) { it.groupValues[1] + DEAD_HOST }
-        if (endpoint.path.isEmpty() && result.equals(endpoint.host, ignoreCase = true)) result = DEAD_HOST
+    for (endpoint in cut) {
+        result = endpoint.urlPattern().replace(result) { it.groupValues[1] + DEAD_HOST }
+        if (endpoint.path.isEmpty() && result.equals(endpoint.host, ignoreCase = true)) {
+            result = DEAD_HOST
+        }
     }
     return result
 }
 
-private fun String.mentionsAny(cut: List<Endpoint>) = cut.any { contains(it.host, ignoreCase = true) }
+private fun String.mentionsAny(cut: List<Endpoint>): Boolean =
+    cut.any { contains(it.host, ignoreCase = true) }
+
+/** All string constants of a class: instruction literals plus static field initializers. */
+private fun ClassDef.allStrings(): Sequence<String> {
+    val fromCode = methods.asSequence().flatMap { method ->
+        method.implementation?.instructions?.asSequence()?.mapNotNull { it.stringValue() }
+            ?: emptySequence()
+    }
+    val fromFields = staticFields.asSequence()
+        .mapNotNull { (it.initialValue as? StringEncodedValue)?.value }
+    return fromCode + fromFields
+}
+
+internal fun ClassDef.hasString(value: String): Boolean = allStrings().any { it == value }
 
 /**
- * Point every URL of [cut] in the app code (string instructions and static string fields) at
- * [DEAD_HOST], keeping the scheme and path so the URLs stay valid and the HTTP code fails with an
- * ordinary I/O error.
- *
- * @return The number of changed strings.
+ * Apply [rewrite] to every string constant of the classes accepted by [filter] and count
+ * the changes. Shared engine behind the two public passes below.
  */
-internal fun cutUrlsInCode(cut: List<Endpoint>): Int {
-    val candidates = mutableListOf<String>()
-    classDefForEach { classDef ->
-        if (classDef.stringsOrEmpty().any { it.mentionsAny(cut) }) candidates += classDef.type
-    }
+private fun rewriteClassStrings(filter: (ClassDef) -> Boolean, rewrite: (String) -> String): Int {
+    val targets = mutableListOf<String>()
+    classDefForEach { classDef -> if (filter(classDef)) targets += classDef.type }
 
     var changed = 0
-    candidates.forEach { type ->
+    for (type in targets) {
         val mutableClass = mutableClassDefBy(type)
-        mutableClass.methods.forEach { method ->
-            val instructions = method.implementation?.instructions?.toList() ?: return@forEach
-            instructions.withIndex().reversed().forEach { (index, instruction) ->
-                val value = instruction.stringValue() ?: return@forEach
-                val replaced = cutUrlsIn(value, cut)
-                if (replaced != value) {
-                    val register = (instruction as OneRegisterInstruction).registerA
-                    method.replaceInstruction(index, "const-string/jumbo v$register, ${replaced.smaliLiteral()}")
-                    changed++
-                }
+        for (method in mutableClass.methods) {
+            val instructions = method.implementation?.instructions?.toList() ?: continue
+            for ((index, instruction) in instructions.withIndex().reversed()) {
+                val literal = instruction.stringValue() ?: continue
+                val replaced = rewrite(literal)
+                if (replaced == literal) continue
+                val register = (instruction as OneRegisterInstruction).registerA
+                method.replaceInstruction(index, "const-string/jumbo v$register, ${replaced.quotedForSmali()}")
+                changed++
             }
         }
-        mutableClass.staticFields.forEach { field ->
-            val value = field.initialValue as? MutableStringEncodedValue ?: return@forEach
-            val replaced = cutUrlsIn(value.value, cut)
+        for (field in mutableClass.staticFields) {
+            val value = field.initialValue as? MutableStringEncodedValue ?: continue
+            val replaced = rewrite(value.value)
             if (replaced != value.value) {
                 value.setValue(replaced)
                 changed++
@@ -104,99 +115,65 @@ internal fun cutUrlsInCode(cut: List<Endpoint>): Int {
     return changed
 }
 
-/** Hosts that never leave the device or are only XML namespaces. */
+/**
+ * Redirect the URLs of [cut] wherever they appear in code. Scheme and path survive,
+ * so the app still builds a valid URL and fails with a plain I/O error locally.
+ */
+internal fun cutUrlsInCode(cut: List<Endpoint>): Int =
+    rewriteClassStrings(
+        filter = { classDef -> classDef.allStrings().any { it.mentionsAny(cut) } },
+        rewrite = { cutUrlsIn(it, cut) },
+    )
+
+/** Hosts that stay: loopback and XML namespace identifiers, never real servers. */
 private val KEPT_HOSTS = setOf(
     "localhost", "127.0.0.1", "schemas.android.com", "www.w3.org", "xml.org", "xmlpull.org", "ns.adobe.com",
 )
 
 private val ANY_URL = Regex("""((?:https?|wss?)://)($HOST_CHARS+)""", RegexOption.IGNORE_CASE)
 
-/** A string that is only a host name (lowercase, a known top-level domain or a `%s` placeholder). */
 private val BARE_HOST = Regex(
     """^(?:[a-z0-9-]+|%s)(?:\.(?:[a-z0-9-]+|%s))*\.(?:ru|net|com|io|org|by|kz|ua|tr|uz|az|am|ge|%s)(?::\d+)?$""",
 )
 
 /**
- * Cut every server address in [text]: each URL host except [KEPT_HOSTS], and the whole string if
- * it is a bare host name. A URL that ends right after its host may get a path appended at run
- * time (`"https://yx" + id + ".oauth.yandex.ru"`), so the old host moves into the path and the
- * result stays a valid URL to [DEAD_HOST].
+ * Redirect every server address in [text]: the host of each URL (except [KEPT_HOSTS]),
+ * or [DEAD_HOST] for the whole string when it is a bare host name. A URL ending right
+ * after its host keeps the old host as path, because code may append the rest of the
+ * address at runtime (`"https://yx" + id + ".oauth.yandex.ru"`).
  */
 internal fun cutAllUrlsIn(text: String): String {
     if (BARE_HOST.matches(text)) return DEAD_HOST
     return ANY_URL.replace(text) { match ->
         val host = match.groupValues[2]
-        if (host.substringBefore(':').lowercase() in KEPT_HOSTS || host.startsWith(DEAD_HOST)) {
-            match.value
-        } else if (match.range.last == text.lastIndex) {
-            match.groupValues[1] + DEAD_HOST + "/" + host
-        } else {
-            match.groupValues[1] + DEAD_HOST
+        when {
+            host.substringBefore(':').lowercase() in KEPT_HOSTS || host.startsWith(DEAD_HOST) ->
+                match.value
+            match.range.last == text.lastIndex ->
+                match.groupValues[1] + DEAD_HOST + "/" + host
+            else ->
+                match.groupValues[1] + DEAD_HOST
         }
     }
 }
 
 /**
- * Cut every server address (see [cutAllUrlsIn]) in the classes accepted by [filter]. For code that
- * assembles URLs at run time from parts, where an exact list of endpoints would miss some.
- *
- * @return The number of changed strings.
+ * Redirect every server address (see [cutAllUrlsIn]) in the classes accepted by
+ * [filter]. For code that assembles URLs from parts at runtime, where enumerating
+ * exact endpoints would miss combinations.
  */
-internal fun cutAllUrlsInClasses(filter: (ClassDef) -> Boolean): Int {
-    val candidates = mutableListOf<String>()
-    classDefForEach { classDef -> if (filter(classDef)) candidates += classDef.type }
+internal fun cutAllUrlsInClasses(filter: (ClassDef) -> Boolean): Int =
+    rewriteClassStrings(filter = filter, rewrite = ::cutAllUrlsIn)
 
-    var changed = 0
-    candidates.forEach { type ->
-        val mutableClass = mutableClassDefBy(type)
-        mutableClass.methods.forEach { method ->
-            val instructions = method.implementation?.instructions?.toList() ?: return@forEach
-            instructions.withIndex().reversed().forEach { (index, instruction) ->
-                val value = instruction.stringValue() ?: return@forEach
-                val replaced = cutAllUrlsIn(value)
-                if (replaced != value) {
-                    val register = (instruction as OneRegisterInstruction).registerA
-                    method.replaceInstruction(index, "const-string/jumbo v$register, ${replaced.smaliLiteral()}")
-                    changed++
-                }
-            }
-        }
-        mutableClass.staticFields.forEach { field ->
-            val value = field.initialValue as? MutableStringEncodedValue ?: return@forEach
-            val replaced = cutAllUrlsIn(value.value)
-            if (replaced != value.value) {
-                value.setValue(replaced)
-                changed++
-            }
-        }
-    }
-    return changed
-}
-
-internal fun ClassDef.hasString(value: String): Boolean = stringsOrEmpty().any { it == value }
-
-private fun ClassDef.stringsOrEmpty(): Sequence<String> =
-    methods.asSequence().flatMap { method ->
-        method.implementation?.instructions?.asSequence()?.mapNotNull { it.stringValue() } ?: emptySequence()
-    } + staticFields.asSequence().mapNotNull { (it.initialValue as? StringEncodedValue)?.value }
-
-/**
- * Rewrite the URLs of [cut] in the text files of the APK matching [patterns] (assets, raw resources,
- * XML). Binary files are skipped.
- *
- * @return The number of changed files.
- */
+/** Rewrite [cut] URLs inside the decodable text files of the APK matching [patterns]. */
 internal fun cutUrlsInFiles(cut: List<Endpoint>, vararg patterns: String): Int {
+    val textExtensions = setOf(".json", ".xml", ".js", ".html", ".txt")
     var changed = 0
-    patterns.flatMap { listDecodableFiles(it) }.distinct().forEach { path ->
-        if (!path.endsWith(".json") && !path.endsWith(".xml") && !path.endsWith(".js") &&
-            !path.endsWith(".html") && !path.endsWith(".txt")
-        ) {
-            return@forEach
-        }
+    for (path in patterns.flatMap { listDecodableFiles(it) }.distinct()) {
+        if (textExtensions.none { path.endsWith(it) }) continue
         val file = resourceFile(path)
         val text = file.readText()
-        if (!text.mentionsAny(cut)) return@forEach
+        if (!text.mentionsAny(cut)) continue
         val replaced = cutUrlsIn(text, cut)
         if (replaced != text) {
             file.writeText(replaced)
@@ -206,19 +183,20 @@ internal fun cutUrlsInFiles(cut: List<Endpoint>, vararg patterns: String): Int {
     return changed
 }
 
-private fun String.smaliLiteral(): String = buildString {
+/** Quote a value as a smali string literal. */
+private fun String.quotedForSmali(): String = buildString {
     append('"')
-    this@smaliLiteral.forEach { character ->
-        when (character) {
+    for (char in this@quotedForSmali) {
+        when (char) {
             '\\' -> append("\\\\")
             '"' -> append("\\\"")
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
-            else -> if (character.code < 0x20 || character.code > 0x7e) {
-                append("\\u%04x".format(character.code))
+            else -> if (char.code < 0x20 || char.code > 0x7e) {
+                append("\\u%04x".format(char.code))
             } else {
-                append(character)
+                append(char)
             }
         }
     }

@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared
@@ -14,109 +14,110 @@ import app.morphe.patcher.patch.classDefForEach
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.fieldReference
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.methodReference
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.stringValue
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.typeReference
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.fieldReference
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.instructionsList
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.methodReference
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.stringValue
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util.typeReference
 import java.util.logging.Logger
 
 private val logger = Logger.getLogger("YandexKeyboardUi")
 
-private const val SUGGEST_MODE_LIST_VIEW = "Lru/yandex/androidkeyboard/suggest/panel/SuggestModeListView;"
-private const val LIST = "Ljava/util/List;"
+private const val SUGGEST_LIST_VIEW = "Lru/yandex/androidkeyboard/suggest/panel/SuggestModeListView;"
+private const val LIST_TYPE = "Ljava/util/List;"
 
-/** Items of the strip above the keyboard (suggest modes), by their id. */
+/** Buttons of the strip above the keyboard (suggest modes), identified by their byte id. */
 internal enum class StripItem(val id: Int) { SEARCH(1), TRANSLATOR(3), VOICE(5), AI(6), ALICE(7) }
 
-/** Entries of the big menu (the grid of all features), by their enum constant name. */
+/** Entries of the full-screen feature menu, identified by their enum constant name. */
 internal enum class MenuItem { ALICE, AI_ASSISTANT, TRANSLATOR, VOICE }
 
-private val hiddenStripItems = linkedSetOf<StripItem>()
-private val hiddenMenuItems = linkedSetOf<MenuItem>()
+private val stripItemsToHide = linkedSetOf<StripItem>()
+private val menuItemsToHide = linkedSetOf<MenuItem>()
 
 /**
- * Hide entry points of features that a patch switched off. Call from the `execute` of a patch that
- * `dependsOn(keyboardUiPatch)`; the filters are built once all patches ran.
+ * Register entry points of switched-off features for hiding. Call from the `execute` block of a
+ * patch that `dependsOn(keyboardUiPatch)`; the filters are installed in the finalize phase,
+ * after all patches have registered what to hide.
  */
 internal fun hideKeyboardUi(strip: Set<StripItem> = emptySet(), menu: Set<MenuItem> = emptySet()) {
-    hiddenStripItems += strip
-    hiddenMenuItems += menu
+    stripItemsToHide += strip
+    menuItemsToHide += menu
 }
 
 internal val keyboardUiPatch = patch {
     execute {
-        hiddenStripItems.clear()
-        hiddenMenuItems.clear()
+        stripItemsToHide.clear()
+        menuItemsToHide.clear()
     }
 
     finalize {
-        if (hiddenStripItems.isNotEmpty()) filterStrip()
-        if (hiddenMenuItems.isNotEmpty()) filterMenu()
+        if (stripItemsToHide.isNotEmpty()) hideStripItems()
+        if (menuItemsToHide.isNotEmpty()) hideMenuEntries()
     }
 }
 
 /**
- * `SuggestModeListView.setItems(List)` builds one button per item; the list is filtered first.
- * Items are objects with a `byte` id and an `int` icon.
+ * `SuggestModeListView.setItems(List)` creates one button per item; the incoming list is
+ * filtered first. Items carry a `byte` id and an `int` icon.
  */
-private fun filterStrip() {
-    val view = mutableClassDefBy(SUGGEST_MODE_LIST_VIEW)
-    val setItems = view.methods.singleOrNull { it.name == "setItems" && it.parameterTypes.map(Any::toString) == listOf(LIST) }
+private fun hideStripItems() {
+    val view = mutableClassDefBy(SUGGEST_LIST_VIEW)
+    val setItems = view.methods.singleOrNull { it.name == "setItems" && it.parameterTypes.map(Any::toString) == listOf(LIST_TYPE) }
         ?: throw PatchException("SuggestModeListView.setItems was not found")
 
     val instructions = setItems.instructionsList()
-    val candidateTypes = instructions.mapNotNull { if (it.opcode == Opcode.CHECK_CAST) it.typeReference() else null }
+    val castTargets = instructions.mapNotNull { if (it.opcode == Opcode.CHECK_CAST) it.typeReference() else null }
         .distinct()
-        .filter { type ->
-            type.startsWith("L") && !type.startsWith("Ljava/") && !type.startsWith("Landroid")
-        }
-    fun hasByteAndInt(type: String): Boolean {
+        .filter { type -> type.startsWith("L") && !type.startsWith("Ljava/") && !type.startsWith("Landroid") }
+
+    fun declaresByteAndInt(type: String): Boolean {
         val fieldTypes = classDefBy(type).instanceFields.map { it.type }
         return "B" in fieldTypes && "I" in fieldTypes
     }
-    // 134.3: the item type gained a third field next to the byte id and the int icon, so
-    // the exact [B, I] shape no longer matches. Prefer the type whose byte field setItems
-    // actually reads (iget-byte); fall back to the exact shape for older versions.
-    val byteField = instructions.mapNotNull { it.fieldReference() }
-        .firstOrNull { it.type == "B" && it.definingClass in candidateTypes && hasByteAndInt(it.definingClass) }
-    val itemType = byteField?.definingClass
-        ?: candidateTypes.firstOrNull { type ->
+
+    // Since 134.3 the item type has a third field besides the byte id and the int icon, so the
+    // exact [B, I] shape stopped matching. Prefer the cast target whose byte field setItems
+    // actually reads (iget-byte); the exact shape remains as the fallback for older versions.
+    val byteIdField = instructions.mapNotNull { it.fieldReference() }
+        .firstOrNull { it.type == "B" && it.definingClass in castTargets && declaresByteAndInt(it.definingClass) }
+    val itemType = byteIdField?.definingClass
+        ?: castTargets.firstOrNull { type ->
             classDefBy(type).instanceFields.map { it.type }.sorted() == listOf("B", "I")
         } ?: throw PatchException("Suggest mode item type was not found")
-    val idField = byteField?.takeIf { it.definingClass == itemType }?.name
+    val idFieldName = byteIdField?.takeIf { it.definingClass == itemType }?.name
         ?: classDefBy(itemType).instanceFields.single { it.type == "B" }.name
 
-    val checks = hiddenStripItems.joinToString("\n") { item ->
+    val skipChecks = stripItemsToHide.joinToString("\n") { item ->
         """
             const/16 v4, ${item.id}
             if-eq v3, v4, :loop
         """
     }
 
-    val filter = ImmutableMethod(
-        SUGGEST_MODE_LIST_VIEW,
+    val filterMethod = ImmutableMethod(
+        SUGGEST_LIST_VIEW,
         "ykeyboardFilterItems",
-        listOf(ImmutableMethodParameter(LIST, null, null)),
-        LIST,
+        listOf(ImmutableMethodParameter(LIST_TYPE, null, null)),
+        LIST_TYPE,
         AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
         null,
         null,
         MutableMethodImplementation(6),
     ).toMutable()
-    // p0 is v5.
-    filter.addInstructions(
+    // p0 is register v5 in this implementation.
+    filterMethod.addInstructions(
         0,
         """
             new-instance v0, Ljava/util/ArrayList;
             invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V
-            invoke-interface {p0}, $LIST->iterator()Ljava/util/Iterator;
+            invoke-interface {p0}, $LIST_TYPE->iterator()Ljava/util/Iterator;
             move-result-object v1
             :loop
             invoke-interface {v1}, Ljava/util/Iterator;->hasNext()Z
@@ -128,46 +129,45 @@ private fun filterStrip() {
             if-eqz v3, :keep
             move-object v3, v2
             check-cast v3, $itemType
-            iget-byte v3, v3, $itemType->$idField:B
-            $checks
+            iget-byte v3, v3, $itemType->$idFieldName:B
+            $skipChecks
             :keep
-            invoke-interface {v0, v2}, $LIST->add(Ljava/lang/Object;)Z
+            invoke-interface {v0, v2}, $LIST_TYPE->add(Ljava/lang/Object;)Z
             goto :loop
             :done
             return-object v0
         """,
     )
-    view.methods.add(filter)
+    view.methods.add(filterMethod)
 
     setItems.addInstructions(
         0,
         """
-            invoke-static {p1}, $SUGGEST_MODE_LIST_VIEW->ykeyboardFilterItems($LIST)$LIST
+            invoke-static {p1}, $SUGGEST_LIST_VIEW->ykeyboardFilterItems($LIST_TYPE)$LIST_TYPE
             move-result-object p1
         """,
     )
-    logger.info("Hid strip items: $hiddenStripItems")
+    logger.info("Hid strip items: $stripItemsToHide")
 }
 
 /**
- * The big menu iterates a static list of an enum (ALICE, AI_ASSISTANT, TRANSLATOR, VOICE, ...). At the
- * end of the enum's static initializer the list is rebuilt without the hidden entries.
+ * The full-screen menu enumerates a static enum list (ALICE, AI_ASSISTANT, TRANSLATOR, VOICE,
+ * ...). At the end of the enum's static initializer, the stored list is rebuilt without the
+ * hidden entries by a generated helper.
  */
-private fun filterMenu() {
+private fun hideMenuEntries() {
     var menuEnum: ClassDef? = null
     classDefForEach { classDef ->
-        if (classDef.superclass == "Ljava/lang/Enum;") {
-            val clinit = classDef.methods.firstOrNull { it.name == "<clinit>" } ?: return@classDefForEach
-            val strings = clinit.instructionsList().mapNotNull { it.stringValue() }.toSet()
-            if (strings.containsAll(listOf("ALICE", "AI_ASSISTANT", "TRANSLATOR", "VOICE", "CLIPBOARD", "THEMES"))) {
-                menuEnum = classDef
-            }
+        if (classDef.superclass != "Ljava/lang/Enum;") return@classDefForEach
+        val clinit = classDef.methods.firstOrNull { it.name == "<clinit>" } ?: return@classDefForEach
+        val strings = clinit.instructionsList().mapNotNull { it.stringValue() }.toSet()
+        if (strings.containsAll(listOf("ALICE", "AI_ASSISTANT", "TRANSLATOR", "VOICE", "CLIPBOARD", "THEMES"))) {
+            menuEnum = classDef
         }
     }
     val enumDef = menuEnum ?: throw PatchException("Big menu enum was not found")
     val enumType = enumDef.type
 
-    // The static list: built in <clinit> by `new ListType(Enum[])` and stored in a static field.
     val clinit = mutableClassDefBy(enumType).methods.single { it.name == "<clinit>" }
     val instructions = clinit.instructionsList()
     val listConstructor = instructions.mapNotNull { it.methodReference() }.firstOrNull {
@@ -176,10 +176,10 @@ private fun filterMenu() {
     val listType = listConstructor.definingClass
     val listField = enumDef.staticFields.singleOrNull { it.type == listType }
         ?: throw PatchException("Big menu list field was not found")
-    val values = enumDef.methods.singleOrNull { it.name == "values" && it.parameterTypes.isEmpty() }
+    val valuesMethod = enumDef.methods.singleOrNull { it.name == "values" && it.parameterTypes.isEmpty() }
         ?: throw PatchException("Big menu values() was not found")
 
-    val checks = hiddenMenuItems.joinToString("\n") { item ->
+    val skipChecks = menuItemsToHide.joinToString("\n") { item ->
         """
             const-string/jumbo v5, "${item.name}"
             invoke-virtual {v4, v5}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
@@ -188,8 +188,8 @@ private fun filterMenu() {
         """
     }
 
-    // Registers: v0 values, v1 result list, v2 length, v3 index, v4 element/name, v5 scratch.
-    val filtered = ImmutableMethod(
+    // Registers: v0 enum values, v1 result list, v2 length, v3 index, v4 current entry/name, v5 scratch.
+    val visibleEntries = ImmutableMethod(
         enumType,
         "ykeyboardVisibleEntries",
         emptyList(),
@@ -199,10 +199,10 @@ private fun filterMenu() {
         null,
         MutableMethodImplementation(7),
     ).toMutable()
-    filtered.addInstructions(
+    visibleEntries.addInstructions(
         0,
         """
-            invoke-static {}, $enumType->values()${values.returnType}
+            invoke-static {}, $enumType->values()${valuesMethod.returnType}
             move-result-object v0
             new-instance v1, Ljava/util/ArrayList;
             invoke-direct {v1}, Ljava/util/ArrayList;-><init>()V
@@ -213,21 +213,21 @@ private fun filterMenu() {
             aget-object v6, v0, v3
             invoke-virtual {v6}, Ljava/lang/Enum;->name()Ljava/lang/String;
             move-result-object v4
-            $checks
-            invoke-interface {v1, v6}, $LIST->add(Ljava/lang/Object;)Z
+            $skipChecks
+            invoke-interface {v1, v6}, $LIST_TYPE->add(Ljava/lang/Object;)Z
             :next
             add-int/lit8 v3, v3, 0x1
             goto :loop
             :done
             const/4 v3, 0x0
             new-array v3, v3, [Ljava/lang/Enum;
-            invoke-interface {v1, v3}, $LIST->toArray([Ljava/lang/Object;)[Ljava/lang/Object;
+            invoke-interface {v1, v3}, $LIST_TYPE->toArray([Ljava/lang/Object;)[Ljava/lang/Object;
             move-result-object v3
             check-cast v3, [Ljava/lang/Enum;
             return-object v3
         """,
     )
-    mutableClassDefBy(enumType).methods.add(filtered)
+    mutableClassDefBy(enumType).methods.add(visibleEntries)
 
     if (clinit.implementation!!.registerCount < 2) throw PatchException("Big menu <clinit> has too few registers")
     val returnIndex = instructions.indexOfLast { it.opcode == Opcode.RETURN_VOID }
@@ -241,5 +241,5 @@ private fun filterMenu() {
             sput-object v1, $enumType->${listField.name}:$listType
         """,
     )
-    logger.info("Hid big menu entries: $hiddenMenuItems")
+    logger.info("Hid big menu entries: $menuItemsToHide")
 }

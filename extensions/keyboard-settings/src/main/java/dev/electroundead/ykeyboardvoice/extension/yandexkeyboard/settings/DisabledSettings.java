@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Morphe patches for Yandex Keyboard.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.extension.yandexkeyboard.settings;
@@ -17,55 +17,58 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Settings of features that a patch switched off. The patch fills {@link #titleNames()} and
- * {@link #routeNames()} with the string resource names of the disabled rows and the blocked screens,
- * and makes the keyboard's settings rows ask {@link #isDisabledTitle(String)} before they are drawn.
+ * Rows and screens that patches have switched off. At patch time the placeholders below are
+ * filled with the comma-separated string-resource names of the hidden settings titles and the
+ * blocked navigation routes; the patched settings code then asks {@link #isDisabledTitle} and
+ * {@link #isBlockedRoute} before drawing a row. Tapping a hidden row shows {@link #toast()}.
  */
 @SuppressWarnings("unused")
 public final class DisabledSettings {
-    private static final String MESSAGE = "Отключено патчем";
 
-    /**
-     * Whether the settings row being composed right now is disabled. Set by the patched row at its
-     * entry and read a few instructions later, on the UI thread, when it builds its root modifier.
-     */
+    private static final String DISABLED_MESSAGE = "Отключено патчем";
+
+    /** Set by a patched row at its entry, read a few instructions later when it builds its root. */
     public static boolean lastDisabled;
 
-    private static volatile Set<String> titles;
-    private static volatile Set<String> routes;
+    private static volatile Set<String> disabledTitles;
+    private static volatile Set<String> blockedRoutes;
 
     private DisabledSettings() {
     }
 
-    /** Replaced by the patch: comma-separated string resource names of disabled setting titles. */
+    /** Placeholder replaced by the patch with the disabled titles' resource names. */
     private static String titleNames() {
         return "";
     }
 
-    /** Replaced by the patch: comma-separated navigation routes of disabled screens. */
+    /** Placeholder replaced by the patch with the blocked routes. */
     private static String routeNames() {
         return "";
     }
 
     public static boolean isDisabledTitle(String title) {
-        if (title == null) return false;
-        Set<String> set = titles;
-        if (set == null) {
-            set = resolveTitles();
-            titles = set;
+        if (title == null) {
+            return false;
         }
-        return set.contains(title);
+        Set<String> titles = disabledTitles;
+        if (titles == null) {
+            titles = resolveDisabledTitles();
+            disabledTitles = titles;
+        }
+        return titles.contains(title);
     }
 
     public static boolean isBlockedRoute(String route) {
-        if (route == null) return false;
-        Set<String> set = routes;
-        if (set == null) {
-            set = new HashSet<>(Arrays.asList(routeNames().split(",")));
-            set.remove("");
-            routes = set;
+        if (route == null) {
+            return false;
         }
-        for (String blocked : set) {
+        Set<String> routes = blockedRoutes;
+        if (routes == null) {
+            routes = new HashSet<>(Arrays.asList(routeNames().split(",")));
+            routes.remove("");
+            blockedRoutes = routes;
+        }
+        for (String blocked : routes) {
             if (route.equals(blocked) || route.startsWith(blocked + "/") || route.startsWith(blocked + "?")) {
                 return true;
             }
@@ -74,40 +77,48 @@ public final class DisabledSettings {
     }
 
     public static void toast() {
-        Context context = context();
-        if (context != null) Toast.makeText(context, MESSAGE, Toast.LENGTH_SHORT).show();
+        Context context = currentContext();
+        if (context != null) {
+            Toast.makeText(context, DISABLED_MESSAGE, Toast.LENGTH_SHORT).show();
+        }
     }
 
-    /** A click callback that only shows the toast. The patch adds the app's callback interfaces. */
+    /** Click handler that only toasts. The patch registers it for the app's callback interfaces. */
     public static Object callback() {
         return new Callback();
     }
 
-    private static Set<String> resolveTitles() {
-        Set<String> set = new HashSet<>();
-        Context context = context();
-        if (context == null) return set;
+    private static Set<String> resolveDisabledTitles() {
+        Set<String> resolved = new HashSet<>();
+        Context context = currentContext();
+        if (context == null) {
+            return resolved;
+        }
         Resources resources = context.getResources();
         for (String name : titleNames().split(",")) {
-            if (name.isEmpty()) continue;
+            if (name.isEmpty()) {
+                continue;
+            }
             int id = resources.getIdentifier(name, "string", context.getPackageName());
-            if (id != 0) set.add(resources.getString(id));
+            if (id != 0) {
+                resolved.add(resources.getString(id));
+            }
         }
-        return set;
+        return resolved;
     }
 
-    private static Context context() {
+    private static Context currentContext() {
         try {
             Object application = Class.forName("android.app.ActivityThread")
                     .getMethod("currentApplication")
                     .invoke(null);
             return (Application) application;
-        } catch (Exception e) {
+        } catch (Exception ignored) {
             return null;
         }
     }
 
-    /** {@code invoke()} for actions and {@code invoke(Object)} for switches. */
+    /** {@code invoke()} for actions and {@code invoke(Object)} for switches. Named Callback: the patch references this exact type. */
     public static final class Callback {
         public Object invoke() {
             toast();

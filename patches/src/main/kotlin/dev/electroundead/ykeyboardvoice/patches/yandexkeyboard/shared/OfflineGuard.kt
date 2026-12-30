@@ -1,8 +1,8 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Yandex Keyboard patches for Morphe Patcher.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared
@@ -13,28 +13,29 @@ import java.util.logging.Logger
 
 private val logger = Logger.getLogger("YandexKeyboardOfflineGuard")
 
-/** Every patch that cuts something off the network. With all of them applied, nothing needs the network. */
+/** One network feature a patch can cut off. */
 internal enum class NetworkCut { TELEMETRY, VOICE, ALICE, AI, TRANSLATION, MEDIA_SEARCH, ACCOUNT, PUSH, DOWNLOADS }
 
-private val applied = mutableSetOf<NetworkCut>()
+private val appliedCuts = mutableSetOf<NetworkCut>()
 
-/** Call from the `execute` of a patch that `dependsOn(keyboardOfflineGuardPatch)`. */
+/** Record a finished cut; call from the `execute` of a patch using this guard. */
 internal fun markNetworkCut(cut: NetworkCut) {
-    applied += cut
+    appliedCuts += cut
 }
 
 /**
- * When every network patch is applied, the INTERNET permission is removed too. The cut servers already
- * point at a dead local port; without the permission the kernel refuses the app's sockets before any
- * packet exists, which also covers any path that was missed. If one feature is kept, the permission stays.
+ * Offline means no INTERNET permission at all. Each cut patch already points its
+ * servers at a dead local port; once every cut is applied, dropping the permission
+ * makes the kernel refuse sockets outright, which also covers paths a text-level
+ * cut could have missed. Keeping any feature keeps the permission.
  */
 internal val keyboardOfflineGuardPatch = patch {
-    execute { applied.clear() }
+    execute { appliedCuts.clear() }
 
     finalize {
-        val missing = NetworkCut.entries - applied
-        if (missing.isNotEmpty()) {
-            logger.info("INTERNET permission kept; network patches not applied: $missing")
+        val pending = NetworkCut.entries - appliedCuts
+        if (pending.isNotEmpty()) {
+            logger.info("INTERNET permission kept; network patches not applied: $pending")
             return@finalize
         }
         resourceXml("AndroidManifest.xml").use { manifest ->
