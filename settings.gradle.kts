@@ -1,4 +1,4 @@
-rootProject.name = "nyandex"
+rootProject.name = "ykeyboard-voice"
 
 pluginManagement {
     // Optional: build against local checkouts of the Morphe projects instead of the published
@@ -48,7 +48,7 @@ System.getenv("MORPHE_SOURCE_DIR")?.let { dir ->
 
 settings {
     extensions {
-        defaultNamespace = "app.nyandex.extension"
+        defaultNamespace = "dev.electroundead.ykeyboardvoice.extension"
 
         // Must be an absolute path, otherwise extensions in subfolders do not find it.
         // Setting a ProGuard file enables R8, which strips unused library code from each extension.

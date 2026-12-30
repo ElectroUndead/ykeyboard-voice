@@ -3,7 +3,7 @@
 -dontobfuscate
 -dontoptimize
 -keepattributes *
--keep class app.nyandex.** {
+-keep class dev.electroundead.ykeyboardvoice.** {
   *;
 }
 -dontwarn java.lang.reflect.AnnotatedType

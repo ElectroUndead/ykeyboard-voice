@@ -1,6 +1,6 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-group = "app.nyandex"
+group = "dev.electroundead.ykeyboardvoice"
 
 patches {
     about {

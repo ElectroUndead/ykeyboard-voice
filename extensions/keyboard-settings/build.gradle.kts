@@ -3,7 +3,7 @@ extension {
 }
 
 android {
-    namespace = "app.nyandex.extension"
+    namespace = "dev.electroundead.ykeyboardvoice.extension"
     defaultConfig {
         minSdk = 32
     }
