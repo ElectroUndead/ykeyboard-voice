@@ -153,6 +153,15 @@ public final class TinyModelStore {
         return usable(modelFile, MIN_MODEL_BYTES) && usable(vadFile, MIN_VAD_BYTES);
     }
 
+    /** Fast bind + stat check for already-downloaded files without touching APK assets. */
+    public static boolean isReadyOnDisk(Context context) {
+        if (context == null) {
+            return false;
+        }
+        bind(context);
+        return isReady();
+    }
+
     /** True when a usable TinyLID companion is present (for auto language). */
     public static boolean hasLid() {
         return usable(lidFile, MIN_LID_BYTES);
