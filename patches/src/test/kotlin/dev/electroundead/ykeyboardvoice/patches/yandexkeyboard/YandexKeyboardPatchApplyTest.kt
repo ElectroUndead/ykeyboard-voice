@@ -43,6 +43,7 @@ import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.telemetry.TE
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.telemetry.disableKeyboardTelemetryPatch
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.themes.deleteKeyboardThemesPatch
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.typing.improveKeyboardTypingPatch
+import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.misc.voice.tinyAsrDictationPatch
 import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.FORCED_FLAG_METHOD
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -100,6 +101,7 @@ class YandexKeyboardPatchApplyTest {
                 ykeyboardLogoPatch,
                 deleteKeyboardThemesPatch,
                 improveKeyboardTypingPatch,
+                tinyAsrDictationPatch,
             )
             runBlocking { patcher().toList() }.forEach { outcome ->
                 outcome.exception?.let { throw AssertionError("${outcome.patch.name} failed", it) }
@@ -187,6 +189,10 @@ class YandexKeyboardPatchApplyTest {
         val everyMethod = classesByType.values.flatMap { it.methods }
         assertTrue(everyMethod.any { it.name == "ykeyboardFilterItems" }, "Strip filter was not added")
         assertTrue(everyMethod.any { it.name == "ykeyboardVisibleEntries" }, "Big menu filter was not added")
+        assertTrue(
+            "Ldev/electroundead/ykeyboardvoice/extension/voice/TinyAsrHook;" in classesByType,
+            "TinyASR dictation hook was not merged into the patched dex",
+        )
     }
 
     private fun Method.instructions() =
