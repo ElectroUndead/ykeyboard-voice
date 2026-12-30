@@ -53,13 +53,15 @@ private fun Element.setAndroidAttribute(name: String, value: String) {
 private const val HOOK_TYPE = "Ldev/electroundead/ykeyboardvoice/extension/voice/TinyAsrHook;"
 
 /**
- * Ships the TinyASR native library and the bundled offline model (alesha-pro/TinyASR-RU-IT,
- * INT4, Apache-2.0) into the APK. The keyboard has no INTERNET permission after the privacy
- * patches, so the model cannot be downloaded at runtime and travels inside the APK instead.
+ * Ships the TinyASR native library into the APK. The recognition model itself
+ * (alesha-pro/TinyASR-RU-IT, INT4, Apache-2.0) is no longer bundled: the modal
+ * downloads it once from Hugging Face into the app's private storage, then
+ * recognizes fully offline. That keeps this patch bundle small and lets users
+ * delete/re-download the model from the voice settings.
  */
 private val tinyAsrResourcesPatch = resourcePatch(
     name = "Диктовка TinyASR: ресурсы",
-    description = "Встраивает офлайн-модель TinyASR (русский + IT) и нативную библиотеку распознавания.",
+    description = "Встраивает нативную библиотеку TinyASR; модель скачивается один раз в настройках голоса.",
     default = false,
 ) {
     compatibleWith(COMPATIBILITY_YANDEX_KEYBOARD)
@@ -73,9 +75,6 @@ private val tinyAsrResourcesPatch = resourcePatch(
 
         this["lib/arm64-v8a/libgboard_tinyasr.so"]
             .writeBytes(resourceBytes("voice/lib/arm64-v8a/libgboard_tinyasr.so"))
-        for (name in listOf("en-ru-uk.tzf.gz", "silero_vad.onnx.gz", "tinylid.bin.gz")) {
-            this["assets/tinyasr/$name"].writeBytes(resourceBytes("voice/assets/tinyasr/$name"))
-        }
         document("AndroidManifest.xml").use { document ->
             val application = document.documentElement.childElements("application").firstOrNull()
                 ?: throw PatchException("application element was not found in AndroidManifest.xml")
