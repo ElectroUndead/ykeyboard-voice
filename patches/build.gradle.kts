@@ -5,7 +5,7 @@ group = "dev.electroundead.ykeyboardvoice"
 patches {
     about {
         name = "YKeyboard Voice"
-        description = "Morphe patches for Yandex Keyboard (ru.yandex.androidkeyboard): offline TinyASR voice input, signature spoof, privacy and promo cleanup. Based on the Nyandex skeleton (GPL-3.0)."
+        description = "Morphe patches for Yandex Keyboard (ru.yandex.androidkeyboard): offline TinyASR voice input, signature spoof, privacy and promo cleanup."
         source = "git@github.com:ElectroUndead/ykeyboard-voice.git"
         author = "ElectroUndead"
         contact = "https://github.com/ElectroUndead/ykeyboard-voice/issues"

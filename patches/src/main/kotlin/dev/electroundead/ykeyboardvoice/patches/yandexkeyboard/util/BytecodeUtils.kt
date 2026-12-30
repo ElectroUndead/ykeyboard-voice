@@ -1,445 +1,157 @@
 /*
- * Copyright 2026 Nyandex contributors.
+ * Copyright 2026 ElectroUndead.
  *
- * Nyandex: Yandex Music patches for Morphe Patcher.
- * Licensed under the GNU General Public License v3.0; see LICENSE and NOTICE.
+ * YKeyboard Voice: Yandex Keyboard patches for Morphe Patcher.
+ * Licensed under the GNU General Public License v3.0; see LICENSE.
  */
 
 package dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.util
 
 import app.morphe.patcher.StringComparisonType
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.classDefByStrings
 import app.morphe.patcher.patch.getAllClassesWithStrings
 import app.morphe.patcher.patch.mutableClassDefBy
-import app.morphe.patcher.util.proxy.mutableTypes.MutableAnnotation
-import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
-import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patcher.util.proxy.mutableTypes.encodedValue.MutableStringEncodedValue
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.PARCELABLE
-import dev.electroundead.ykeyboardvoice.patches.yandexkeyboard.shared.TRACK_TO_STRING
 import com.android.tools.smali.dexlib2.AccessFlags
-import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
-import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
-import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
-import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 
-/** The string loaded by this instruction, if it loads one. */
+/** String loaded by this instruction, or null when it loads no string. */
 internal fun Instruction.stringValue(): String? =
     ((this as? ReferenceInstruction)?.reference as? StringReference)?.string
 
 internal fun Instruction.methodReference(): MethodReference? =
     (this as? ReferenceInstruction)?.reference as? MethodReference
 
-/** The field referenced by this instruction, if it references one. */
 internal fun Instruction.fieldReference(): FieldReference? =
     (this as? ReferenceInstruction)?.reference as? FieldReference
 
-/** The type referenced by this instruction (`new-instance`, `check-cast`, ...), if it references one. */
+/** Type an instruction refers to (`new-instance`, `check-cast`, ...), if any. */
 internal fun Instruction.typeReference(): String? =
     ((this as? ReferenceInstruction)?.reference as? TypeReference)?.type
 
 internal fun Method.instructionsList(): List<Instruction> =
     implementation?.instructions?.toList() ?: emptyList()
 
-internal fun Method.hasStringConstant(value: String): Boolean =
-    implementation?.instructions?.any { it.stringValue() == value } == true
-
-internal fun ClassDef.hasStringConstant(value: String): Boolean = methods.any { it.hasStringConstant(value) }
-
-/** Whether two methods have the same name, parameter types and return type. */
-internal fun Method.hasSameSignature(other: Method): Boolean =
-    name == other.name && returnType == other.returnType &&
-        parameterTypes.map(Any::toString) == other.parameterTypes.map(Any::toString)
-
-/** Indexes of every `return-void` of the method. */
-internal fun Method.returnVoidIndexes(): List<Int> =
-    instructionsList().mapIndexedNotNull { index, instruction ->
-        index.takeIf { instruction.opcode == Opcode.RETURN_VOID }
-    }
-
 /**
- * The number of registers the parameters occupy: `long` and `double` take two, every other
- * type one, and an instance method has `this` in front of them.
+ * Registers occupied by the parameters in the DEX calling convention: `this` takes one
+ * slot in instance methods, `long`/`double` take two, everything else takes one.
  */
 internal fun Method.parameterRegisterCount(): Int =
-    parameterTypes.sumOf { type -> if (type.toString() == "J" || type.toString() == "D") 2 else 1 } +
+    parameterTypes.sumOf { if (it.toString() == "J" || it.toString() == "D") 2 else 1 } +
         (if (AccessFlags.STATIC.isSet(accessFlags)) 0 else 1)
 
-/** The register of `this` in a non-static method; the parameters follow it in the last registers. */
-internal fun Method.thisRegister(): Int {
-    val implementation = implementation ?: throw PatchException("$name has no implementation")
-    if (AccessFlags.STATIC.isSet(accessFlags)) throw PatchException("$name is static and has no this register")
-    return implementation.registerCount - parameterRegisterCount()
-}
-
-/** Whether any instruction of the method writes [register] as its first (destination) register. */
-internal fun Method.writesRegister(register: Int): Boolean =
-    instructionsList().any { instruction ->
-        instruction.opcode.setsRegister() &&
-            (instruction as? OneRegisterInstruction)?.registerA == register
-    }
-
-/** The class that the app's track model is: a Parcelable whose `toString()` starts with `Track{id='`. */
-internal fun findTrackModel(): ClassDef =
-    classDefByStrings(TRACK_TO_STRING, StringComparisonType.EQUALS)
-        .singleOrNull { it.interfaces.contains(PARCELABLE) }
-        ?: throw PatchException("Track model was not found")
-
-/** Fail unless the class declares a field [name] of type [type]. */
-internal fun ClassDef.requireField(name: String, type: String) {
-    if (fields.none { it.name == name && it.type == type }) {
-        throw PatchException("${this.type} has no field $name:$type")
-    }
-}
-
-/**
- * Add a copy of [method] named [newName] to [owner], with the original implementation.
- *
- * The copy is public and final, so the replacement body of [method] (see [replaceBody]) can
- * call it with `invoke-virtual`.
- */
-internal fun copyMethod(owner: MutableClass, method: MutableMethod, newName: String): MutableMethod {
-    val copy = ImmutableMethod(
-        method.definingClass,
-        newName,
-        method.parameterTypes.map { ImmutableMethodParameter(it.toString(), null, null) },
-        method.returnType,
-        AccessFlags.PUBLIC.value or AccessFlags.FINAL.value,
-        null,
-        null,
-        method.implementation,
-    ).toMutable()
-    owner.methods.add(copy)
-    return copy
-}
-
-/**
- * Replace [method] of [owner] with a method of the same signature and a new body.
- *
- * Clearing the old instructions would keep its try blocks and register count; a fresh
- * implementation has only the new code and [locals] registers before the parameters.
- */
-internal fun replaceBody(owner: MutableClass, method: MutableMethod, locals: Int, smali: String) {
-    val replacement = ImmutableMethod(
-        method.definingClass,
-        method.name,
-        method.parameters.map { ImmutableMethodParameter(it.type, it.annotations, it.name) },
-        method.returnType,
-        method.accessFlags,
-        method.annotations,
-        method.hiddenApiRestrictions,
-        MutableMethodImplementation(locals + method.parameterRegisterCount()),
-    ).toMutable()
-    replacement.addInstructions(0, smali)
-    owner.methods.remove(method)
-    owner.methods.add(replacement)
-}
-
-/** The mutable copy of [method], a method of the class [type]. */
-internal fun mutableMethodOf(type: String, method: Method): MutableMethod =
-    mutableClassDefBy(type).methods.single { it.hasSameSignature(method) }
-
-/**
- * One literal that is replaced wherever it occurs in a string constant of the app.
- *
- * If [from] is only a part of a larger literal, only that part is replaced. This keeps
- * URLs with a path and formatted AppsFlyer endpoints intact while redirecting the host.
- */
+/** A literal substring to swap inside string constants of the target app. */
 internal data class StringReplacement(val from: String, val to: String)
 
 /**
- * Find the Parcelable music-session DTO that carries the client-side subscription flags.
+ * Rewrite every string constant that contains one of [replacements].
  *
- * R8 renames the class and its referenced types between builds (`Lu8e;` in 2026.11.1,
- * `Lipe;` in 2026.11.2), but the field layout and the constructor signature are stable:
- * `a` object, `b` int, `c` String, `d` boolean, `e` object, `f`/`g`/`h` booleans,
- * `i` List, `j` object. Matching the shape avoids hard-coding one build's class name.
- */
-internal fun findMusicSessionClass(): String {
-    val classDef = classDefByOrNull { candidate ->
-        candidate.interfaces.contains("Landroid/os/Parcelable;") &&
-            candidate.fields.any { it.name == "a" && it.type.startsWith("L") } &&
-            candidate.fields.any { it.name == "b" && it.type == "I" } &&
-            candidate.fields.any { it.name == "c" && it.type == "Ljava/lang/String;" } &&
-            candidate.fields.any { it.name == "d" && it.type == "Z" } &&
-            candidate.fields.any { it.name == "e" && it.type.startsWith("L") } &&
-            candidate.fields.any { it.name == "f" && it.type == "Z" } &&
-            candidate.fields.any { it.name == "g" && it.type == "Z" } &&
-            candidate.fields.any { it.name == "h" && it.type == "Z" } &&
-            candidate.fields.any { it.name == "i" && it.type == "Ljava/util/List;" } &&
-            candidate.fields.any { it.name == "j" && it.type.startsWith("L") } &&
-            candidate.methods.any { method ->
-                method.name == "<init>" &&
-                    method.parameterTypes.size == 9 &&
-                    method.parameterTypes[0].startsWith("L") &&
-                    method.parameterTypes[1] == "I" &&
-                    method.parameterTypes[2] == "Ljava/lang/String;" &&
-                    method.parameterTypes[3] == "Z" &&
-                    method.parameterTypes[4].startsWith("L") &&
-                    method.parameterTypes[5] == "Z" &&
-                    method.parameterTypes[6] == "Z" &&
-                    method.parameterTypes[7] == "Z" &&
-                    method.parameterTypes[8] == "Ljava/util/List;"
-            }
-    } ?: throw PatchException("Music session DTO with subscription flags was not found")
-
-    return classDef.type
-}
-
-/**
- * The boolean field of this class that its `toString()` prints right after the literal [label],
- * for example `", hasPlus="`. Data classes keep these literals although R8 renames their fields.
- */
-internal fun ClassDef.booleanFieldPrintedAfter(label: String): String {
-    val instructions = methods
-        .singleOrNull { it.name == "toString" && it.parameterTypes.isEmpty() }
-        ?.instructionsList()
-        .orEmpty()
-    val labelIndex = instructions.indexOfFirst { it.stringValue() == label }
-    if (labelIndex < 0) throw PatchException("$type.toString() does not print '$label'")
-
-    return instructions
-        .drop(labelIndex + 1)
-        .takeWhile { it.stringValue() == null }
-        .firstNotNullOfOrNull { it.fieldReference() }
-        ?.takeIf { it.definingClass == type && it.type == "Z" }
-        ?.name
-        ?: throw PatchException("$type.toString() does not print a boolean field after '$label'")
-}
-
-/**
- * Make every method that writes [classType] -> [fieldName] : Z leave [value] in the field.
+ * When several `from` parts match the same literal, the longest one wins so a short
+ * endpoint never eats the head of a longer, related one.
  *
- * The value is written once more before each `return-void`, where no other register is needed
- * any more. Changing the value at the original write is not safe: R8 shares one zero register
- * between the defaults of many fields, so they would change too. `return-void` itself is replaced,
- * so a branch that jumps to it runs the forced write instead of skipping it.
- */
-internal fun forceBooleanField(classType: String, fieldName: String, value: Boolean) {
-    var changed = false
-
-    mutableClassDefBy(classType).methods.toList().forEach { method ->
-        val instructions = method.instructionsList()
-        val writeIndexes = instructions.indices.filter { index ->
-            val field = instructions[index].fieldReference()
-            instructions[index].opcode == Opcode.IPUT_BOOLEAN &&
-                field?.definingClass == classType && field.name == fieldName && field.type == "Z"
-        }
-        if (writeIndexes.isEmpty()) return@forEach
-
-        val lastWrite = instructions[writeIndexes.last()] as TwoRegisterInstruction
-        val valueRegister = lastWrite.registerA
-        val objectRegister = lastWrite.registerB
-        val returnIndexes = method.returnVoidIndexes()
-
-        // The register must still hold the object when the method returns.
-        val keepsObject = returnIndexes.isNotEmpty() && returnIndexes.all { returnIndex ->
-            returnIndex > writeIndexes.last() &&
-                (writeIndexes.first()..returnIndex).none { instructions[it].overwrites(objectRegister) }
-        }
-        if (!keepsObject) {
-            throw PatchException("Cannot force $classType->$fieldName:Z at the end of ${method.name}")
-        }
-
-        returnIndexes.asReversed().forEach { index ->
-            method.replaceInstruction(index, "const/4 v$valueRegister, ${if (value) "0x1" else "0x0"}")
-            method.addInstructions(
-                index + 1,
-                """
-                    iput-boolean v$valueRegister, v$objectRegister, $classType->$fieldName:Z
-                    return-void
-                """,
-            )
-        }
-        changed = true
-    }
-
-    if (!changed) throw PatchException("No write of $classType->$fieldName:Z was found")
-}
-
-/** Whether this instruction writes [register], also as the second half of a wide value. */
-private fun Instruction.overwrites(register: Int): Boolean {
-    if (!opcode.setsRegister()) return false
-    val target = (this as? OneRegisterInstruction)?.registerA ?: return false
-    return target == register || (opcode.setsWideRegister() && target + 1 == register)
-}
-
-/**
- * Replace string literals in the instructions of every class that contains one of them.
- *
- * Longer replacements are preferred, so replacing `...IAppUpdateServiceCallback` does not
- * leave a broken `...IAppUpdateService` suffix behind.
- *
- * @return The number of replaced instructions.
+ * @return how many instructions were rewritten.
  */
 internal fun replaceStringConstants(vararg replacements: StringReplacement): Int {
-    require(replacements.isNotEmpty()) { "At least one replacement is required" }
+    require(replacements.isNotEmpty())
 
-    val classesByType = linkedMapOf<String, ClassDef>()
-    replacements.forEach { replacement ->
-        classDefByStrings(replacement.from, StringComparisonType.CONTAINS).forEach { classDef ->
-            classesByType[classDef.type] = classDef
+    val affected = linkedMapOf<String, String>()
+    for (replacement in replacements) {
+        for (classDef in classDefByStrings(replacement.from, StringComparisonType.CONTAINS)) {
+            affected[classDef.type] = classDef.type
         }
     }
 
-    var changed = 0
-    classesByType.values.forEach { classDef ->
-        val mutableClass = mutableClassDefBy(classDef.type)
-
-        mutableClass.methods.toList().forEach { method ->
-            val implementation = method.implementation ?: return@forEach
-            val replacementsByIndex = implementation.instructions.mapIndexedNotNull { index, instruction ->
+    var rewritten = 0
+    for (type in affected.keys) {
+        for (method in mutableClassDefBy(type).methods.toList()) {
+            val implementation = method.implementation ?: continue
+            val edits = implementation.instructions.mapIndexedNotNull { index, instruction ->
                 val literal = instruction.stringValue() ?: return@mapIndexedNotNull null
-                findReplacement(literal, replacements)?.let { index to it }
+                val best = replacements
+                    .filter { literal.contains(it.from) }
+                    .maxByOrNull { it.from.length }
+                    ?: return@mapIndexedNotNull null
+                index to literal.replace(best.from, best.to)
             }
-
-            replacementsByIndex.asReversed().forEach { (index, replacement) ->
+            for ((index, newLiteral) in edits.asReversed()) {
                 val register = (implementation.instructions[index] as OneRegisterInstruction).registerA
-                method.replaceInstruction(
-                    index,
-                    constantStringInstruction(register, replacement),
-                )
-                changed++
+                method.replaceInstruction(index, "const-string/jumbo v$register, ${newLiteral.smalified()}")
+                rewritten++
             }
         }
     }
-
-    return changed
+    return rewritten
 }
 
 /**
- * Replace string literals that are exactly equal to [from] with [to].
+ * Rewrite string constants equal to [from] only, including static field initializers
+ * (those are encoded values, not instructions).
  *
- * Unlike [replaceStringConstants], this does not touch longer strings that merely contain
- * [from]. That matters for the Passport account type: action names, permissions and
- * provider authorities share the `com.yandex.passport` prefix but must keep their
- * original values.
+ * Exact matching matters where related strings share a prefix but must keep their
+ * original value, for example an account type next to action names and authorities.
  *
- * @return The number of replaced instructions.
+ * @return how many places were rewritten.
  */
 internal fun replaceExactStringConstants(from: String, to: String): Int {
-    require(from != to) { "The replacement must differ from the original string" }
+    require(from != to)
+    var rewritten = 0
 
-    var changed = 0
-    classDefByStrings(from, StringComparisonType.EQUALS).forEach { classDef ->
-        val mutableClass = mutableClassDefBy(classDef.type)
-
-        mutableClass.methods.toList().forEach { method ->
-            val implementation = method.implementation ?: return@forEach
-            val matchingIndexes = implementation.instructions.mapIndexedNotNull { index, instruction ->
+    for (classDef in classDefByStrings(from, StringComparisonType.EQUALS)) {
+        for (method in mutableClassDefBy(classDef.type).methods.toList()) {
+            val implementation = method.implementation ?: continue
+            val indexes = implementation.instructions.mapIndexedNotNull { index, instruction ->
                 val literal = (instruction as? ReferenceInstruction)?.reference as? StringReference
                 index.takeIf { literal?.string == from }
             }
-
-            matchingIndexes.asReversed().forEach { index ->
-                val instruction = implementation.instructions[index]
-                val register = (instruction as OneRegisterInstruction).registerA
-                method.replaceInstruction(index, constantStringInstruction(register, to))
-                changed++
+            for (index in indexes.asReversed()) {
+                val register =
+                    (implementation.instructions[index] as OneRegisterInstruction).registerA
+                method.replaceInstruction(index, "const-string/jumbo v$register, ${to.smalified()}")
+                rewritten++
             }
         }
     }
 
-    // Static field initial values are encoded values, not const-string instructions.
-    getAllClassesWithStrings().forEach { classDef ->
-        if (classDef.staticFields.none { field ->
-                (field.initialValue as? StringEncodedValue)?.value == from
-            }
-        ) {
-            return@forEach
+    for (classDef in getAllClassesWithStrings()) {
+        val hasInitializer = classDef.staticFields.any { field ->
+            (field.initialValue as? StringEncodedValue)?.value == from
         }
-
-        val mutableClass = mutableClassDefBy(classDef.type)
-        mutableClass.staticFields.forEach { field ->
-            val value = field.initialValue as? MutableStringEncodedValue ?: return@forEach
+        if (!hasInitializer) continue
+        for (field in mutableClassDefBy(classDef.type).staticFields) {
+            val value = field.initialValue as? MutableStringEncodedValue ?: continue
             if (value.value == from) {
                 value.setValue(to)
-                changed++
+                rewritten++
             }
         }
     }
 
-    return changed
+    return rewritten
 }
 
-/**
- * Replace string literals inside annotations (for example Retrofit `@GET` paths).
- *
- * Instruction-only replacement cannot see these values because annotation values are
- * not `const-string` instructions, so endpoint annotations need their own pass.
- *
- * @return The number of annotation values that were changed.
- */
-internal fun replaceAnnotationStrings(
-    classType: String,
-    vararg replacements: StringReplacement,
-): Int {
-    require(replacements.isNotEmpty()) { "At least one replacement is required" }
-
-    val mutableClass = mutableClassDefBy(classType)
-    var changed = 0
-
-    fun MutableAnnotation.patchElements() {
-        elements.forEach { element ->
-            val value = element.value as? MutableStringEncodedValue ?: return@forEach
-            val replacement = findReplacement(value.value, replacements) ?: return@forEach
-            value.setValue(replacement)
-            changed++
-        }
-    }
-
-    mutableClass.annotations.forEach { it.patchElements() }
-    mutableClass.methods.forEach { method -> method.annotations.forEach { it.patchElements() } }
-    mutableClass.fields.forEach { field -> field.annotations.forEach { it.patchElements() } }
-
-    return changed
-}
-
-private fun findReplacement(value: String, replacements: Array<out StringReplacement>): String? {
-    // The longest match wins, so "auth/games" does not take over "auth/games_lite".
-    return replacements
-        .filter { value.contains(it.from) }
-        .maxByOrNull { it.from.length }
-        ?.let { value.replace(it.from, it.to) }
-}
-
-private fun constantStringInstruction(register: Int, value: String): String =
-    "const-string/jumbo v$register, ${value.toSmaliStringLiteral()}"
-
-/**
- * Encode a Kotlin string as a smali string literal. The endpoint and header values used
- * here are ASCII, but escaping is kept complete so a future replacement cannot inject
- * an invalid string into the assembled DEX.
- */
-private fun String.toSmaliStringLiteral(): String = buildString {
+/** Quote this string as a smali string literal, escaping anything non-ASCII or special. */
+private fun String.smalified(): String = buildString {
     append('"')
-    this@toSmaliStringLiteral.forEach { character ->
-        when (character) {
+    for (char in this@smalified) {
+        when (char) {
             '\\' -> append("\\\\")
             '"' -> append("\\\"")
             '\n' -> append("\\n")
             '\r' -> append("\\r")
             '\t' -> append("\\t")
-            else -> when {
-                character.code < 0x20 || character.code > 0x7e ->
-                    append("\\u${character.code.toString(16).padStart(4, '0')}")
-                else -> append(character)
+            else -> if (char.code < 0x20 || char.code > 0x7e) {
+                append("\\u" + char.code.toString(16).padStart(4, '0'))
+            } else {
+                append(char)
             }
         }
     }

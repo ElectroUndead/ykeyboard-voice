@@ -1,5 +1,5 @@
 # Extensions are called by name from patched bytecode, so nothing is renamed or removed from
-# Nyandex's own classes. Unused library code is stripped.
+# YKeyboard Voice's own classes. Unused library code is stripped.
 -dontobfuscate
 -dontoptimize
 -keepattributes *

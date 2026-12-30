@@ -34,7 +34,7 @@ private val logger = Logger.getLogger("YandexKeyboardSettings")
 
 private const val DISABLED_SETTINGS = "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings;"
 private const val CALLBACK = "Ldev/electroundead/ykeyboardvoice/extension/yandexkeyboard/settings/DisabledSettings\$Callback;"
-private const val FADE_METHOD = "nyandexFadeIfDisabled"
+private const val FADE_METHOD = "ykeyboardFadeIfDisabled"
 
 /** Alpha of disabled rows, as the keyboard's own disabled search results (0.48). */
 private const val DISABLED_ALPHA_BITS = "0x3ef5c28f"

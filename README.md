@@ -1,4 +1,4 @@
-> **Status:** Morphe patches for Yandex Keyboard (offline TinyASR voice input, signature spoof, privacy fixes). Built on the [Nyandex](https://github.com/Ser1-1y/nyandex) skeleton (GPL-3.0, see NOTICE); internal packages renamed to `dev.electroundead.ykeyboardvoice`, music patches removed.
+> **Status:** Morphe patches for Yandex Keyboard (offline TinyASR voice input, signature spoof, privacy fixes).
 
 **English** | [Русский](README.ru.md)
 
@@ -18,7 +18,7 @@ Yandex Keyboard:
 - Hidden promo
 - Deleting downloaded themes
 
-YKeyboard Voice is not affiliated with Yandex or Morphe. Based on the Nyandex skeleton (GPL-3.0).
+YKeyboard Voice is not affiliated with Yandex or Morphe.
 
 ## How to use
 

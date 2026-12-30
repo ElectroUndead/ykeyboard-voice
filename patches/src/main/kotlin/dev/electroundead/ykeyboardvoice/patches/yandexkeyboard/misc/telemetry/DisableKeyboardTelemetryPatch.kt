@@ -211,7 +211,7 @@ private fun answerDeferredDeeplinkRequests() {
         val mutableClass = mutableClassDefBy(type)
         val helper = ImmutableMethod(
             type,
-            "nyandexNoDeferredDeeplink",
+            "ykeyboardNoDeferredDeeplink",
             listOf(ImmutableMethodParameter(DEFERRED_DEEPLINK_LISTENER, null, null)),
             "V",
             AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
@@ -236,7 +236,7 @@ private fun answerDeferredDeeplinkRequests() {
                 } == true
             }.forEach { (index, instruction) ->
                 val register = (instruction as FiveRegisterInstruction).registerC
-                method.replaceInstruction(index, "invoke-static {v$register}, $type->nyandexNoDeferredDeeplink($DEFERRED_DEEPLINK_LISTENER)V")
+                method.replaceInstruction(index, "invoke-static {v$register}, $type->ykeyboardNoDeferredDeeplink($DEFERRED_DEEPLINK_LISTENER)V")
             }
         }
         mutableClass.methods.add(helper)

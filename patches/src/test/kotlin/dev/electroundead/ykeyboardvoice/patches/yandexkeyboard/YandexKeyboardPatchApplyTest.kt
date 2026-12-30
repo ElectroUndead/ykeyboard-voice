@@ -175,8 +175,8 @@ class YandexKeyboardPatchApplyTest {
         FORCED_FLAGS.forEach { flag -> assertTrue(flag in getterStrings, "Flag $flag is not forced") }
 
         val allMethods = classes.values.flatMap { it.methods }
-        assertTrue(allMethods.any { it.name == "nyandexFilterItems" }, "Strip filter was not added")
-        assertTrue(allMethods.any { it.name == "nyandexVisibleEntries" }, "Big menu filter was not added")
+        assertTrue(allMethods.any { it.name == "ykeyboardFilterItems" }, "Strip filter was not added")
+        assertTrue(allMethods.any { it.name == "ykeyboardVisibleEntries" }, "Big menu filter was not added")
     }
 
     /**

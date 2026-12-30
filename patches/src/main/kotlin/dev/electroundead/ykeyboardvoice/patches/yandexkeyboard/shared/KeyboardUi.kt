@@ -102,7 +102,7 @@ private fun filterStrip() {
 
     val filter = ImmutableMethod(
         SUGGEST_MODE_LIST_VIEW,
-        "nyandexFilterItems",
+        "ykeyboardFilterItems",
         listOf(ImmutableMethodParameter(LIST, null, null)),
         LIST,
         AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
@@ -142,7 +142,7 @@ private fun filterStrip() {
     setItems.addInstructions(
         0,
         """
-            invoke-static {p1}, $SUGGEST_MODE_LIST_VIEW->nyandexFilterItems($LIST)$LIST
+            invoke-static {p1}, $SUGGEST_MODE_LIST_VIEW->ykeyboardFilterItems($LIST)$LIST
             move-result-object p1
         """,
     )
@@ -191,7 +191,7 @@ private fun filterMenu() {
     // Registers: v0 values, v1 result list, v2 length, v3 index, v4 element/name, v5 scratch.
     val filtered = ImmutableMethod(
         enumType,
-        "nyandexVisibleEntries",
+        "ykeyboardVisibleEntries",
         emptyList(),
         "[Ljava/lang/Enum;",
         AccessFlags.PUBLIC.value or AccessFlags.STATIC.value,
@@ -234,7 +234,7 @@ private fun filterMenu() {
     clinit.addInstructions(
         returnIndex,
         """
-            invoke-static {}, $enumType->nyandexVisibleEntries()[Ljava/lang/Enum;
+            invoke-static {}, $enumType->ykeyboardVisibleEntries()[Ljava/lang/Enum;
             move-result-object v0
             new-instance v1, $listType
             invoke-direct {v1, v0}, $listType-><init>([Ljava/lang/Enum;)V

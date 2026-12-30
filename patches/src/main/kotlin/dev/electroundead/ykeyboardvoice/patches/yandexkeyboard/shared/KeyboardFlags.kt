@@ -24,7 +24,7 @@ import java.util.logging.Logger
 private val logger = Logger.getLogger("YandexKeyboardFlags")
 
 /** Static helper added to the flag value holder: `(name) -> forced value or null`. */
-internal const val FORCED_FLAG_METHOD = "nyandexForcedFlag"
+internal const val FORCED_FLAG_METHOD = "ykeyboardForcedFlag"
 
 private var flagHolderType: String? = null
 
